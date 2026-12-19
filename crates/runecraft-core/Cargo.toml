@@ -4,6 +4,7 @@ description = "The portable realtime floor: lock-free handovers to the audio cal
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 # Loom models only (RUSTFLAGS="--cfg loom"); never in a normal build.

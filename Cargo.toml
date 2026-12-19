@@ -7,15 +7,15 @@ version = "0.4.1"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
-repository = "https://github.com/shiehn/runecraft-audio-core"
-publish = false
+repository = "https://github.com/signalsandsorcery/runecraft-audio-core"
+publish = true
 
 [workspace.dependencies]
-runecraft-contracts = { path = "crates/runecraft-contracts" }
-runecraft-core = { path = "crates/runecraft-core" }
-runecraft-rt = { path = "crates/runecraft-rt" }
-runecraft-ipc = { path = "crates/runecraft-ipc" }
-runecraft-log = { path = "crates/runecraft-log" }
+runecraft-contracts = { path = "crates/runecraft-contracts", version = "0.4.1" }
+runecraft-core = { path = "crates/runecraft-core", version = "0.4.1" }
+runecraft-rt = { path = "crates/runecraft-rt", version = "0.4.1" }
+runecraft-ipc = { path = "crates/runecraft-ipc", version = "0.4.1" }
+runecraft-log = { path = "crates/runecraft-log", version = "0.4.1" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

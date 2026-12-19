@@ -4,6 +4,7 @@ description = "The realtime floor: the no-allocation guard, the wired arena, the
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
