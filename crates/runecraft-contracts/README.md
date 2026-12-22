@@ -5,9 +5,9 @@
 **The plain types two crates, or two processes, must agree on: no dependencies, no behaviour, no unsafe code.**
 
 `runecraft-contracts` is the crate that holds the shared contracts in
-[Runecraft](https://signalsandsorcery.com/components/runecraft-audio-core/), and is part of **Signals & Sorcery**, an
-ecosystem of Rust audio building blocks for building high-performance audio applications and DAWs
-([signalsandsorcery.com](https://signalsandsorcery.com)).
+[Runecraft](https://signalsandsorcery.com/components/runecraft-audio-core/). It is part of
+[Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music, and one of
+the open-source audio components its apps are built from.
 
 ## What it is
 

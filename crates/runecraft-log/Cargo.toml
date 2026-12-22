@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 publish.workspace = true
 
 # No third-party code on macOS: the realtime ring is runecraft-rt's `handoff::ring`, every OS call runecraft-rt's or

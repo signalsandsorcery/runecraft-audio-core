@@ -8,6 +8,9 @@ edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
 repository = "https://github.com/signalsandsorcery/runecraft-audio-core"
+homepage = "https://signalsandsorcery.com/components/runecraft-audio-core/"
+keywords = ["audio", "realtime", "lock-free", "ipc", "shared-memory"]
+categories = ["multimedia::audio", "concurrency"]
 publish = true
 
 [workspace.dependencies]
