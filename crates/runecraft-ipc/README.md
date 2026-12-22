@@ -6,9 +6,9 @@
 the control channel with descriptor passing, peer credentials and the instance id.**
 
 `runecraft-ipc` is the crate that holds the process-isolation primitives in
-[Runecraft](https://signalsandsorcery.com/components/runecraft-audio-core/), and is part of **Signals & Sorcery**, an
-ecosystem of Rust audio building blocks for building high-performance audio applications and DAWs
-([signalsandsorcery.com](https://signalsandsorcery.com)).
+[Runecraft](https://signalsandsorcery.com/components/runecraft-audio-core/). It is part of
+[Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music, and one of
+the open-source audio components its apps are built from.
 
 ## What it is
 
