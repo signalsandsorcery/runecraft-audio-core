@@ -69,8 +69,10 @@ impl MeterSnapshotRing {
         }
         let slot = &self.slots[w];
         slot.frame.store(snapshot.frame, Ordering::Relaxed);
-        slot.peak_bits.store(snapshot.peak.to_bits(), Ordering::Relaxed);
-        slot.rms_bits.store(snapshot.rms.to_bits(), Ordering::Relaxed);
+        slot.peak_bits
+            .store(snapshot.peak.to_bits(), Ordering::Relaxed);
+        slot.rms_bits
+            .store(snapshot.rms.to_bits(), Ordering::Relaxed);
         self.write_pos.store(next, Ordering::Release);
         true
     }
