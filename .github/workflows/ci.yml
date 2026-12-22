@@ -1,6 +1,8 @@
 name: ci
+# A pull request runs once: pushes run on main only.
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
