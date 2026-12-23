@@ -230,6 +230,22 @@ fn a_child_runs_inside_its_own_job() {
     assert_eq!(child.wait(Some(soon())).unwrap(), Some(ChildExit::Killed));
 }
 
+/// A child that ends before it connects (a refused option, a missing DLL) fails the bind at once, not when the
+/// registration window closes; its exit is still there to read. `--cfg mutant_connect_child_unwatched` must fail this.
+#[test]
+fn a_child_that_ends_before_it_connects_is_told_at_once() {
+    let (p, c) = channel_pair().unwrap();
+    let child = spawn_part("exit3", c);
+    let t0 = Instant::now();
+    let e = p.bind(&child).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert_eq!(
+        child.wait(Some(soon())).unwrap(),
+        Some(ChildExit::Exited(3))
+    );
+}
+
 /// A squatter that connects first is refused before it gets a byte, and the child we meant to bind has its job
 /// terminated. `--cfg mutant_peer_pid_unchecked` must fail this.
 #[test]

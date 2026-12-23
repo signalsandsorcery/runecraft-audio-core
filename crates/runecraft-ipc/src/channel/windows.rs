@@ -57,7 +57,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenProcessToken, ResetEvent,
-    SEMAPHORE_MODIFY_STATE, WaitForSingleObject,
+    SEMAPHORE_MODIFY_STATE, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{Access, RecvStatus};
@@ -747,8 +747,14 @@ pub(crate) fn peer_check(
     }
 }
 
-/// Wait for the client to connect to `server`, until `deadline` (`ConnectNamedPipe`, overlapped, its own cancel).
-pub(crate) fn connect(server: &OwnedHandle, deadline: Instant) -> io::Result<()> {
+/// Wait for the client to connect to `server`, until `deadline` (`ConnectNamedPipe`, overlapped, its own cancel) or
+/// until `child` ends: a process that is gone never connects, so its end is told at once (`BrokenPipe`), not at the
+/// deadline. A child that connected and then ended is a connect.
+pub(crate) fn connect(
+    server: &OwnedHandle,
+    child: Option<BorrowedHandle<'_>>,
+    deadline: Instant,
+) -> io::Result<()> {
     let io = Io::new()?;
     io.reset();
     // SAFETY: our server handle and a live OVERLAPPED that outlives the connect (waited, or cancelled and waited).
@@ -760,18 +766,37 @@ pub(crate) fn connect(server: &OwnedHandle, deadline: Instant) -> io::Result<()>
         ERROR_IO_PENDING => {}
         _ => return Err(io::Error::last_os_error()),
     }
-    // SAFETY: our event; then our handle and the connect's own OVERLAPPED, waited to its end.
-    unsafe {
-        if WaitForSingleObject(raw(&io.ev), ms_until(deadline)) == WAIT_OBJECT_0 {
-            let mut n = 0u32;
+    // The mutation check (never in a normal build): the child's end is not watched.
+    // `a_child_that_ends_before_it_connects_is_told_at_once` must fail.
+    let child = child.filter(|_| !cfg!(mutant_connect_child_unwatched));
+    let waited = [
+        raw(&io.ev),
+        child.map_or(std::ptr::null_mut(), |c| c.as_raw_handle() as HANDLE),
+    ];
+    // SAFETY: our event, and the child's live process handle when there is one (`count` leaves the null out); then our
+    // handle and the connect's own OVERLAPPED, waited to its end.
+    let ended = unsafe {
+        let count = 1 + u32::from(child.is_some());
+        let woke = WaitForMultipleObjects(count, waited.as_ptr(), 0, ms_until(deadline));
+        let mut n = 0u32;
+        if woke == WAIT_OBJECT_0 {
             if GetOverlappedResult(raw(server), io.ov(), &mut n, 0) != 0 {
                 return Ok(());
             }
             return Err(io::Error::last_os_error());
         }
         CancelIoEx(raw(server), io.ov());
-        let mut n = 0u32;
-        GetOverlappedResult(raw(server), io.ov(), &mut n, 1);
+        // A connect that finished before the cancel stands.
+        if GetOverlappedResult(raw(server), io.ov(), &mut n, 1) != 0 {
+            return Ok(());
+        }
+        woke == WAIT_OBJECT_0 + 1
+    };
+    if ended {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "the child ended before it connected",
+        ));
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
@@ -928,7 +953,8 @@ impl ParentEnd {
     }
 
     /// Bind to the spawned `child`: wait for it to connect until [`REGISTRATION`], check the peer before it gets a
-    /// byte, and split into the send and the receive half. A refused peer has its job terminated and the bind fails
+    /// byte, and split into the send and the receive half. A child that ends before it connects fails the bind at once
+    /// (`BrokenPipe`; its exit is the caller's to read). A refused peer has its job terminated and the bind fails
     /// `PermissionDenied` with [`CHANNEL_PEER_REFUSED`] and the reason.
     pub fn bind(self, child: &impl crate::process::ChildIdentity) -> io::Result<(ChanTx, ChanRx)> {
         self.bind_by(child, Instant::now() + REGISTRATION)
@@ -941,7 +967,7 @@ impl ParentEnd {
         deadline: Instant,
     ) -> io::Result<(ChanTx, ChanRx)> {
         let who = child.peer_identity();
-        connect(&self.server, deadline)?;
+        connect(&self.server, who.map(|w| w.process), deadline)?;
         if let Err(why) = peer_check(&self.server, who) {
             if let Some(w) = who {
                 crate::process::windows::terminate_job(w.job, w.killed);
@@ -1389,7 +1415,7 @@ mod tests {
         let (p, c) = channel_pair().unwrap();
         let name = c.pipe_name().to_owned();
         let t = std::thread::spawn(move || ChildEnd::from_pipe_name(name).connect(0).unwrap());
-        connect(&p.server, Instant::now() + Duration::from_secs(5)).unwrap();
+        connect(&p.server, None, Instant::now() + Duration::from_secs(5)).unwrap();
         let (ctx, crx) = t.join().unwrap();
         // The test's own pair: the peer check is the bind's (the two-process tests); here the halves directly.
         let pipe = Arc::new(Pipe::new(p.server, true).unwrap());

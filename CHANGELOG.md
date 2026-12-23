@@ -39,6 +39,9 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
 
 ### Changed
 
+- `runecraft-ipc` on Windows: `ParentEnd::bind` and `bind_by` fail at once (`BrokenPipe`) when the child ends before it
+  connects, for example because it refused an option. They waited out the registration window (10 s) and failed
+  `TimedOut`. A child still running that never connects is `TimedOut` as before. No public API change.
 - `alloc_guard::GuardedAlloc` lets a panicking thread allocate inside a `RealtimeScope`: a panic's own machinery (a
   formatted message, the payload's box) allocates before any panic hook runs, and ended the process instead of
   unwinding to the caller's `catch_unwind`. The window is the unwind: once the panic is caught, the guard applies

@@ -673,7 +673,13 @@ fn pump_stderr(
     std::thread::Builder::new()
         .name("child-stderr".into())
         .spawn(move || {
-            if connect(&server, Instant::now() + REGISTRATION).is_err() {
+            if connect(
+                &server,
+                Some(process.as_handle()),
+                Instant::now() + REGISTRATION,
+            )
+            .is_err()
+            {
                 return; // the child never opened its stderr: nothing to pump
             }
             let who = PeerIdentity {
