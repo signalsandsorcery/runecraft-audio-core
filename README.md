@@ -220,10 +220,9 @@ push. On Windows (x86_64), the tests of runecraft-ipc, runecraft-log and runecra
 those three crates' tests and compile-checks the rest of the workspace. The tests of runecraft-contracts are not yet
 run on Windows; running them there is planned for 0.5.
 
-macOS is where the code is exercised day to day. On Linux, the doorbell's kernel wait and an OS sandbox for the child
-process are not built yet. The contracts are pure Rust, so they are a natural first candidate for a WebAssembly build;
-the realtime and process parts don't apply in a browser, and mapping them onto Web Audio's worklet model is a later
-exploration.
+macOS is where the code is exercised day to day. On Linux, an OS sandbox for the child process is not built yet. The
+contracts are pure Rust, so they are a natural first candidate for a WebAssembly build; the realtime and process parts
+don't apply in a browser, and mapping them onto Web Audio's worklet model is a later exploration.
 
 ## How it fits
 
