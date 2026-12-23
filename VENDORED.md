@@ -4,4 +4,5 @@ Nothing third-party is committed to this repository. The build fetches, at pinne
 
 - the crates.io dependencies, at the versions in `Cargo.lock`.
 
-This file is a stub. The full one comes with the first public release.
+The direct dependencies of the published crates are `libc`, `windows-sys` on Windows, and `sha2` in `runecraft-log` on every
+system except macOS. `loom` is used only by the concurrency tests.
