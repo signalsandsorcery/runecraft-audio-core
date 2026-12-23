@@ -4,24 +4,33 @@
 impl !core::marker::Send for runecraft_core::fpu::FzScope
 impl !core::marker::Sync for runecraft_core::fpu::FzScope
 impl core::clone::Clone for runecraft_core::handoff::Owner
+impl core::clone::Clone for runecraft_core::meter::MeterSnapshot
 impl core::clone::TrivialClone for runecraft_core::handoff::Owner
+impl core::clone::TrivialClone for runecraft_core::meter::MeterSnapshot
 impl core::cmp::Eq for runecraft_core::handoff::DropListFull
 impl core::cmp::Eq for runecraft_core::handoff::Late
 impl core::cmp::Eq for runecraft_core::handoff::Owner
 impl core::cmp::PartialEq for runecraft_core::handoff::DropListFull
 impl core::cmp::PartialEq for runecraft_core::handoff::Late
 impl core::cmp::PartialEq for runecraft_core::handoff::Owner
+impl core::cmp::PartialEq for runecraft_core::meter::MeterSnapshot
 impl core::fmt::Debug for runecraft_core::handoff::DropListFull
 impl core::fmt::Debug for runecraft_core::handoff::Late
 impl core::fmt::Debug for runecraft_core::handoff::Owner
+impl core::fmt::Debug for runecraft_core::meter::MeterSnapshot
 impl core::marker::Copy for runecraft_core::handoff::Owner
+impl core::marker::Copy for runecraft_core::meter::MeterSnapshot
 impl core::marker::Send for runecraft_core::handoff::DropListFull
 impl core::marker::Send for runecraft_core::handoff::Late
 impl core::marker::Send for runecraft_core::handoff::Owner
+impl core::marker::Send for runecraft_core::meter::MeterSnapshot
+impl core::marker::Send for runecraft_core::meter::MeterSnapshotRing
 impl core::marker::Send for runecraft_core::scope::RealtimeScope
 impl core::marker::Sync for runecraft_core::handoff::DropListFull
 impl core::marker::Sync for runecraft_core::handoff::Late
 impl core::marker::Sync for runecraft_core::handoff::Owner
+impl core::marker::Sync for runecraft_core::meter::MeterSnapshot
+impl core::marker::Sync for runecraft_core::meter::MeterSnapshotRing
 impl core::marker::Sync for runecraft_core::scope::RealtimeScope
 impl core::ops::drop::Drop for runecraft_core::fpu::FzScope
 impl core::ops::drop::Drop for runecraft_core::scope::RealtimeScope
@@ -73,6 +82,9 @@ pub const runecraft_core::fpu::RMODE: u64 = _
 pub const runecraft_core::prefault::PREFAULT_STRIDE: usize = 4096
 pub enum runecraft_core::handoff::Owner
 pub enum runecraft_core::handoff::Settled<H, P>
+pub field runecraft_core::meter::MeterSnapshot::frame: u64
+pub field runecraft_core::meter::MeterSnapshot::peak: f32
+pub field runecraft_core::meter::MeterSnapshot::rms: f32
 pub fn runecraft_core::fpu::FzScope::debug_assert_mode(&self)
 pub fn runecraft_core::fpu::FzScope::enter() -> runecraft_core::fpu::FzScope
 pub fn runecraft_core::fpu::FzScope::saved(&self) -> u64
@@ -115,6 +127,10 @@ pub fn runecraft_core::handoff::Taker::end_cycle(&mut self)
 pub fn runecraft_core::handoff::Taker::peek(&mut self) -> core::option::Option<runecraft_core::handoff::Peek<'_, H, P>>
 pub fn runecraft_core::handoff::mailbox<H: core::marker::Send + core::marker::Sync, P: core::marker::Send>(drop_list_cap: usize) -> (runecraft_core::handoff::Publisher<H, P>, runecraft_core::handoff::Taker<H, P>)
 pub fn runecraft_core::handoff::ring<T: core::marker::Send>(capacity: usize) -> (runecraft_core::handoff::Producer<T>, runecraft_core::handoff::Consumer<T>)
+pub fn runecraft_core::meter::MeterSnapshotRing::dropped(&self) -> u64
+pub fn runecraft_core::meter::MeterSnapshotRing::new(capacity: usize) -> Self
+pub fn runecraft_core::meter::MeterSnapshotRing::pop(&self) -> core::option::Option<runecraft_core::meter::MeterSnapshot>
+pub fn runecraft_core::meter::MeterSnapshotRing::push(&self, snapshot: runecraft_core::meter::MeterSnapshot) -> bool
 pub fn runecraft_core::prefault::prefault_points(len: usize, size: usize) -> impl core::iter::traits::iterator::Iterator<Item = usize>
 pub fn runecraft_core::rt_lock::WiredLock::get_mut(&mut self) -> &mut T
 pub fn runecraft_core::rt_lock::WiredLock::into_inner(self) -> T
@@ -130,6 +146,7 @@ pub fn runecraft_core::scope::prime_thread()
 pub fn runecraft_core::scope::thread_primed() -> bool
 pub mod runecraft_core::fpu
 pub mod runecraft_core::handoff
+pub mod runecraft_core::meter
 pub mod runecraft_core::prefault
 pub mod runecraft_core::rt_lock
 pub mod runecraft_core::scope
@@ -147,6 +164,8 @@ pub struct runecraft_core::handoff::Producer<T> {private fields}
 pub struct runecraft_core::handoff::Publisher<H, P> {private fields}
 pub struct runecraft_core::handoff::Taken<H, P> {private fields}
 pub struct runecraft_core::handoff::Taker<H, P> {private fields}
+pub struct runecraft_core::meter::MeterSnapshot
+pub struct runecraft_core::meter::MeterSnapshotRing {private fields}
 pub struct runecraft_core::rt_lock::WiredLock<T> {private fields}
 pub struct runecraft_core::rt_lock::WiredLockGuard<'a, T> {private fields}
 pub struct runecraft_core::scope::RealtimeScope {private fields}
