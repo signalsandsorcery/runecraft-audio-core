@@ -2,6 +2,16 @@
 
 Runecraft is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## runecraft-ipc 0.4.2 (2026-12-24)
+
+The other four crates stay at 0.4.1.
+
+### Changed
+
+- `runecraft-ipc` on Windows: `ParentEnd::bind` and `bind_by` fail at once (`BrokenPipe`) when the child ends before it
+  connects, for example because it refused an option. They waited out the registration window (10 s) and failed
+  `TimedOut`. A child still running that never connects is `TimedOut` as before. No public API change.
+
 ## 0.4.1
 
 ### Fixed
@@ -15,8 +25,6 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
   only; the final folder keeps the held-folder access, a reparse point in any component is still refused, and a
   path naming the volume root still opens it with the held-folder access. CI runs elevated and never saw it: a new
   test checks the access each component asks for. No public API change.
-
-## Unreleased
 
 ### Added
 
@@ -39,9 +47,6 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
 
 ### Changed
 
-- `runecraft-ipc` on Windows: `ParentEnd::bind` and `bind_by` fail at once (`BrokenPipe`) when the child ends before it
-  connects, for example because it refused an option. They waited out the registration window (10 s) and failed
-  `TimedOut`. A child still running that never connects is `TimedOut` as before. No public API change.
 - `alloc_guard::GuardedAlloc` lets a panicking thread allocate inside a `RealtimeScope`: a panic's own machinery (a
   formatted message, the payload's box) allocates before any panic hook runs, and ended the process instead of
   unwinding to the caller's `catch_unwind`. The window is the unwind: once the panic is caught, the guard applies
