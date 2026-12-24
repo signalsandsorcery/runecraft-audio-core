@@ -7,7 +7,7 @@
 Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Runecraft is one of
 the open-source audio components its apps are built from, and it works on its own in your application.
 
-**Status** · Early implementation (workspace 0.4.1). Five crates cover shared contracts, realtime primitives, IPC and logging.
+**Status** · Early implementation (0.4.1, `runecraft-ipc` 0.4.2). Five crates cover shared contracts, realtime primitives, IPC and logging.
 
 [Runecraft docs](https://signalsandsorcery.com/components/runecraft-audio-core/) · [Grimoire](https://github.com/signalsandsorcery/grimoire-daw-engine) · [Studio](https://github.com/signalsandsorcery/studio) · [All components](https://signalsandsorcery.com/components/) · [For agents](https://signalsandsorcery.com/#for-agents) · [llms.txt](https://signalsandsorcery.com/llms.txt)
 
