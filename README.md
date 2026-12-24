@@ -227,14 +227,14 @@ don't apply in a browser, and mapping them onto Web Audio's worklet model is a l
 ## How it fits
 
 Runecraft is the bottom row of Signals & Sorcery, next to [Orrery](https://github.com/signalsandsorcery/orrery-musical-time).
-It depends on no other component. Everything else may depend on it. Summoner already does; the planned components will:
+It depends on no other component. Everything else may depend on it. Summoner and Aethergate already do:
 
 - [Summoner](https://github.com/signalsandsorcery/summoner-plugin-host) uses the contracts, the realtime helpers and the whole
   process-isolation part to run plugins in a helper process.
 - [Leyline](https://github.com/signalsandsorcery/leyline-audio-graph) will use the arena and the handoffs to publish new graphs to
   the audio thread without locks.
-- [Aethergate](https://github.com/signalsandsorcery/aethergate-audio-platform) will use the floating-point scopes and thread calls in
-  its device callbacks.
+- [Aethergate](https://github.com/signalsandsorcery/aethergate-audio-platform) uses the allocation guard, the clock and the thread calls in
+  its device backends.
 - [Grimoire](https://github.com/signalsandsorcery/grimoire-daw-engine) will install the log and wire every component's records to
   it.
 
