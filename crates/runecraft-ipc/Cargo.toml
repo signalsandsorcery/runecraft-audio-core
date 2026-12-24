@@ -1,6 +1,6 @@
 [package]
 name = "runecraft-ipc"
-description = "The cross-process floor: unlinked shared-memory mappings, the doorbell and the waits, mach ports, Unix-socket credentials and descriptor passing, a child's spawn, exit and process group, the instance id, folder-descriptor file calls and SHA-256 (CommonCrypto); unsafe code, libc and runecraft-rt only"
+description = "The parts for running untrusted code, such as audio plug-ins, in a process of its own: shared memory, wake-ups that an audio thread can send, and child processes that are started, watched and stopped"
 version = "0.4.2"
 edition.workspace = true
 license.workspace = true
