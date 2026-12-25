@@ -13,7 +13,17 @@
 //! [`spawn_group`]: crate::process::spawn_group
 //! [`Child::kill`]: crate::process::Child::kill
 //! [`GroupLeader::kill_group`]: crate::process::GroupLeader::kill_group
+//! [`GroupLeaderExt::signal_group`]: crate::process::unix::GroupLeaderExt::signal_group
 
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::posix::{sigkill, waitid_exit};
+#[cfg(not(loom))]
+use super::spawn::{SpawnOptions, spawn_impl};
 use super::*;
 use crate::Error;
 

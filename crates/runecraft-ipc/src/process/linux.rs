@@ -5,7 +5,9 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
-use super::{PID_LIST_MAX, ProcInfo};
+#[cfg(not(loom))]
+use super::spawn::SpawnOptions;
+use super::{EntryParent, PID_LIST_MAX, ProcInfo};
 
 /// The most bytes read from one `/proc/<pid>/stat`: the line is a few hundred bytes (its command name is at most 64).
 const STAT_MAX: u64 = 4096;
@@ -166,17 +168,74 @@ pub(crate) fn pids_where(keep: impl Fn(&Stat) -> bool) -> Vec<u32> {
 /// &'`, a supervisor killed mid-spawn), adopted by a subreaper or by `init`. Not covered: an adopter in the orphan's
 /// own session (a subreaper that is the session leader the orphan descends from). The false positive: a live parent
 /// that moved to another session after the spawn (it called `setsid` itself) reads as gone.
-pub(crate) fn adopted_at_entry(parent: u32) -> bool {
+pub(crate) fn adopted_by(parent: u32) -> bool {
     let (Some(me), Some(p)) = (stat_of_self(), stat_of(parent)) else {
         return false;
     };
     adopted(&me, &p)
 }
 
-/// The rule of [`adopted_at_entry`] on two stat lines.
+/// The rule of [`adopted_by`] on two stat lines.
 pub(crate) fn adopted(me: &Stat, parent: &Stat) -> bool {
     let leads_session = me.session == me.pid && !cfg!(mutant_adoption_leader_ignored);
     me.ppid == parent.pid && parent.session != me.session && !leads_session
+}
+
+/// The entry read of `parent`, with whether it had adopted this process by then ([`adopted_by`]).
+pub(super) fn entry_parent(parent: u32) -> EntryParent {
+    EntryParent(parent, adopted_by(parent))
+}
+
+/// Whether this process was adopted before its entry read. The mutation check (never in a normal build): `--cfg
+/// mutant_entry_parent_adoption_ignored` drops the rule; the callers' orphaned-before-main tests must fail.
+pub(super) fn adopted_at_entry(p: EntryParent) -> bool {
+    p.1 && !cfg!(mutant_entry_parent_adoption_ignored)
+}
+
+/// The child's descriptors (`opts.stderr` as 2, `raw3` as 3) and its own group. Not 0: refused.
+///
+/// # Safety
+/// `fa` and `attr` are initialised, `raw3` and `opts.stderr` are open for the call and until the spawn.
+#[cfg(not(loom))]
+pub(super) unsafe fn child_descriptors(
+    fa: &mut libc::posix_spawn_file_actions_t,
+    attr: &mut libc::posix_spawnattr_t,
+    raw3: libc::c_int,
+    opts: SpawnOptions,
+) -> libc::c_int {
+    let mut rc = 0;
+    // Linux has no CLOEXEC_DEFAULT: the caller's descriptors are close-on-exec (std and this crate set it).
+    if let Some(e) = opts.stderr {
+        // SAFETY: fa is initialised; `e` is open for the call (the public function's borrow).
+        rc |= unsafe { libc::posix_spawn_file_actions_adddup2(fa, e, 2) };
+    }
+    // SAFETY: fa is initialised; raw3 is open for the call.
+    rc |= unsafe { libc::posix_spawn_file_actions_adddup2(fa, raw3, 3) };
+    if opts.own_group {
+        // SAFETY: attr is initialised; pgroup 0 is a new group led by the child.
+        rc |= unsafe { libc::posix_spawnattr_setpgroup(attr, 0) };
+        // SAFETY: attr is initialised; the flag is POSIX.
+        rc |= unsafe {
+            libc::posix_spawnattr_setflags(attr, libc::POSIX_SPAWN_SETPGROUP as libc::c_short)
+        };
+    }
+    rc
+}
+
+/// The pid and the status of what `waitid` wrote.
+pub(super) fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, libc::c_int) {
+    // SAFETY: waitid wrote a SIGCHLD siginfo (or left it zeroed), for which these union reads are the defined fields.
+    unsafe { (info.si_pid(), info.si_status()) }
+}
+
+/// [`super::child_pids`].
+pub(super) fn child_pids(pid: u32) -> Vec<u32> {
+    pids_where(|s| s.ppid == pid)
+}
+
+/// [`super::group_pids`].
+pub(super) fn group_pids(pgid: u32) -> Vec<u32> {
+    pids_where(|s| s.pgrp == pgid)
 }
 
 #[cfg(test)]

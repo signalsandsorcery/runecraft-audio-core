@@ -2,7 +2,14 @@
 //! (`/proc/pressure/memory`), each read bounded and parsed strictly; and of the stack's bounds (`pthread_getattr_np`). A file over its bound or a malformed line is no
 //! answer (`None`), never a panic and never a guess.
 
+use super::{
+    Granted, ImageSegment, ProcessMemory, QosClass, RoleDenied, RoleGrant, ThreadClass,
+    VmRegionInfo, role,
+};
 use std::io::Read;
+use std::time::Duration;
+
+pub(super) use super::unix::*;
 
 /// The most bytes read from `/proc/<pid>/statm` (seven numbers on one line).
 const STATM_MAX: u64 = 1024;
@@ -145,9 +152,127 @@ pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
     checked_stack(low as usize, size)
 }
 
+/// The resource argument's type of `getrlimit` / `setrlimit`: glibc's `__rlimit_resource_t` (`c_uint`), musl's `c_int`.
+#[cfg(target_env = "gnu")]
+pub(super) type RlimitResource = libc::__rlimit_resource_t;
+/// The resource argument's type of `getrlimit` / `setrlimit`: glibc's `__rlimit_resource_t` (`c_uint`), musl's `c_int`.
+#[cfg(not(target_env = "gnu"))]
+pub(super) type RlimitResource = libc::c_int;
+
+/// [`super::physical_memory`].
+pub(super) fn physical_memory() -> Option<u64> {
+    // SAFETY: sysconf has no memory preconditions.
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
+}
+
+/// [`super::process_memory`].
+pub(super) fn process_memory() -> Option<ProcessMemory> {
+    let resident = resident_bytes("/proc/self/statm", page_size() as u64)?;
+    Some(ProcessMemory {
+        resident,
+        footprint: resident,
+        wired: 0,
+    })
+}
+
+/// [`super::process_memory_of`].
+pub(super) fn process_memory_of(pid: u32) -> Option<ProcessMemory> {
+    let resident = resident_bytes(&statm_path(pid)?, page_size() as u64)?;
+    Some(ProcessMemory {
+        resident,
+        footprint: resident,
+        wired: 0,
+    })
+}
+
+/// [`super::user_wire_limits`].
+pub(super) fn user_wire_limits() -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+/// [`super::image_segments`].
+pub(super) fn image_segments() -> Vec<ImageSegment> {
+    Vec::new()
+}
+
+/// [`super::vm_region_info`].
+pub(super) fn vm_region_info(_addr: usize) -> Option<VmRegionInfo> {
+    None
+}
+
+/// [`super::set_thread_qos_user_initiated`].
+pub(super) fn set_thread_qos_user_initiated() -> bool {
+    false
+}
+
+/// [`super::set_thread_qos_user_interactive`].
+pub(super) fn set_thread_qos_user_interactive() -> bool {
+    false
+}
+
+/// [`super::set_thread_qos_utility`].
+pub(super) fn set_thread_qos_utility() -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// [`super::thread_qos_class`].
+pub(super) fn thread_qos_class() -> Option<QosClass> {
+    None
+}
+
+/// [`super::set_time_constraint`].
+pub(super) fn set_time_constraint(
+    period: Duration,
+    computation: Duration,
+    constraint: Duration,
+) -> bool {
+    // Linux has no deadline policy to take these numbers: they are checked as the other systems check them
+    // (`--cfg mutant_linux_timing_unchecked` skips it), then SCHED_FIFO directly, else SCHED_RR through
+    // RealtimeKit; the period is served by the thread blocking on its device each period.
+    (cfg!(mutant_linux_timing_unchecked)
+        || role::linux::timing_valid(period, computation, constraint))
+        && role::linux::promote_realtime()
+}
+
+/// [`super::demote_current`].
+pub(super) fn demote_current() -> bool {
+    role::linux::demote()
+}
+
+/// A deadline: a realtime policy. Invalid timing is refused as macOS refuses it (no error code); a refusal by the OS is
+/// `EPERM`.
+pub(super) fn promote_deadline(
+    class: ThreadClass,
+    period: Duration,
+    computation: Duration,
+    constraint: Duration,
+) -> Result<RoleGrant, RoleDenied> {
+    let valid = cfg!(mutant_linux_timing_unchecked)
+        || role::linux::timing_valid(period, computation, constraint);
+    if !valid && !cfg!(mutant_role_always_granted) {
+        return Err(RoleDenied { class, error: None });
+    }
+    granted(
+        class,
+        valid && role::linux::promote_realtime(),
+        Granted::Deadline,
+    )
+    .map_err(|_| RoleDenied {
+        class,
+        error: Some(libc::EPERM),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::promote_current;
 
     /// Implausible bounds are no answer (`--cfg mutant_stack_bounds_unchecked` must fail this).
     #[test]
@@ -276,5 +401,94 @@ mod tests {
         let level = super::super::memory_pressure_level();
         assert_eq!(level.is_some(), has_psi, "{level:?}");
         assert!(level.is_none_or(|l| matches!(l, 1 | 2 | 4)), "{level:?}");
+    }
+
+    /// Linux: the role API refuses the timing macOS refuses, before any scheduler call (no error code, as on macOS;
+    /// `--cfg mutant_linux_timing_unchecked` fails), and a valid request reports a grant or `EPERM`.
+    #[test]
+    fn the_linux_role_api_refuses_invalid_timing_and_reports_eperm() {
+        std::thread::spawn(|| {
+            let ms = Duration::from_millis;
+            for bad in [
+                ThreadClass::Realtime {
+                    period: ms(10),
+                    computation: ms(20),
+                    constraint: ms(5),
+                },
+                ThreadClass::Realtime {
+                    period: Duration::ZERO,
+                    computation: ms(5),
+                    constraint: ms(10),
+                },
+            ] {
+                assert_eq!(
+                    promote_current(bad),
+                    Err(RoleDenied {
+                        class: bad,
+                        error: None
+                    })
+                );
+            }
+            assert!(!set_time_constraint(ms(10), ms(20), ms(5)));
+            let ok = ThreadClass::Realtime {
+                period: ms(10),
+                computation: ms(5),
+                constraint: ms(10),
+            };
+            match promote_current(ok) {
+                Ok(g) => assert_eq!(g.got(), Granted::Deadline),
+                Err(e) => assert_eq!(
+                    e,
+                    RoleDenied {
+                        class: ok,
+                        error: Some(libc::EPERM)
+                    }
+                ),
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Linux: a granted thread demoted is back in SCHED_OTHER, its reset-on-fork flag kept; demoting a normal thread is
+    /// a no-op that succeeds; another thread's policy is untouched. Where the grant is denied (no RLIMIT_RTPRIO and no
+    /// RealtimeKit) only the no-op half runs (`--cfg mutant_demote_noop` fails where it is granted).
+    #[test]
+    fn a_demoted_linux_thread_is_back_in_the_normal_class() {
+        // SAFETY: pid 0 is the calling thread; no arguments are written.
+        let policy = || unsafe { libc::sched_getscheduler(0) };
+        std::thread::spawn(move || {
+            assert!(demote_current(), "a normal thread demotes as a no-op");
+            assert_eq!(policy() & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
+            let ms = Duration::from_millis;
+            let rt = ThreadClass::Realtime {
+                period: ms(10),
+                computation: ms(5),
+                constraint: ms(10),
+            };
+            let Ok(g) = promote_current(rt) else {
+                eprintln!("the realtime grant is denied here: only the no-op half ran");
+                return;
+            };
+            g.keep_for_thread();
+            let granted = policy();
+            assert!(
+                matches!(
+                    granted & !libc::SCHED_RESET_ON_FORK,
+                    libc::SCHED_FIFO | libc::SCHED_RR
+                ),
+                "granted: {granted}"
+            );
+            let other = std::thread::spawn(policy).join().unwrap();
+            assert!(demote_current());
+            assert_eq!(policy(), libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK);
+            assert_eq!(
+                other & !libc::SCHED_RESET_ON_FORK,
+                libc::SCHED_OTHER,
+                "a new thread starts normal"
+            );
+        })
+        .join()
+        .unwrap();
     }
 }

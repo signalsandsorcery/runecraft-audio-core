@@ -83,7 +83,7 @@ fn futex_wait_op(
 /// `FUTEX_WAKE` of at most `n` waiters on `word`'s low half. `Ok` when it woke someone or there was no waiter;
 /// `Err(errno)` otherwise. No allocation, no panic, never sleeps.
 #[inline]
-pub(super) fn wake(word: &AtomicU64, n: i32) -> Result<(), i32> {
+fn wake(word: &AtomicU64, n: i32) -> Result<(), i32> {
     // The mutation check (never in a normal build): the polling stub's no-op wake.
     if cfg!(mutant_futex_poll) {
         return Ok(());
@@ -115,7 +115,7 @@ fn failed(e: i32, timed: bool) -> Option<Waited> {
     }
 }
 
-/// [`super::sync::wait`] on Linux: block while `word == expected`. `Woken` at once if the word already differs.
+/// Block while `word == expected`. `Woken` at once if the word already differs.
 pub(super) fn wait(word: &AtomicU64, expected: u64) -> Waited {
     if word.load(Ordering::Acquire) != expected {
         return Waited::Woken;
@@ -130,7 +130,7 @@ pub(super) fn wait(word: &AtomicU64, expected: u64) -> Waited {
     }
 }
 
-/// [`super::sync::wait_timeout`] on Linux: block while `word == expected`, until `timeout` has passed (`TimedOut`).
+/// Block while `word == expected`, until `timeout` has passed (`TimedOut`).
 /// Never `TimedOut` before the deadline. A timeout too large for the clock waits until a wake.
 pub(super) fn wait_timeout(word: &AtomicU64, expected: u64, timeout: Duration) -> Waited {
     if cfg!(mutant_poll_timeout_early) {
@@ -173,6 +173,30 @@ pub(super) fn wait_timeout(word: &AtomicU64, expected: u64, timeout: Duration) -
             },
         }
     }
+}
+
+/// `shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600)`: a descriptor nothing else owns, or -1 with errno set.
+pub(super) fn shm_create(name: &std::ffi::CStr) -> libc::c_int {
+    // SAFETY: name is NUL-terminated and live; Linux takes a mode_t.
+    unsafe {
+        libc::shm_open(
+            name.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+            0o600,
+        )
+    }
+}
+
+/// Wake every waiter of `word`. `Ok` when it woke someone or there was no waiter; `Err(errno)` otherwise. No allocation,
+/// no panic.
+#[inline]
+pub(super) fn wake_all(word: &AtomicU64) -> Result<(), i32> {
+    wake(word, i32::MAX)
+}
+
+/// Wake one waiter on `word` (a parked chain's `seq`, a render set's `seq` or `ack`).
+pub(super) fn wake_one(word: &AtomicU64) -> Result<(), i32> {
+    wake(word, 1)
 }
 
 #[cfg(test)]
