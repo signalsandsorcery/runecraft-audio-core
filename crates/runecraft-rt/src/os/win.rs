@@ -10,7 +10,10 @@
 //! - under that limit, a lock that the working set refuses (1453) raises the working-set minimum to cover every byte
 //!   the floor holds locked, plus a 1 MiB margin, and is tried once more. The minimum goes back down as locks are
 //!   released (to the starting minimum when none is left). Both limits stay soft (`QUOTA_LIMITS_HARDWS_*_DISABLE`): the
-//!   memory manager may still trim unlocked pages under pressure. How much is wired is the callers' budget, as on
+//!   memory manager may still trim unlocked pages under pressure. The maximum is raised with the first of these calls to
+//!   most of the machine's memory and stays there, because each such call takes every unlocked page over the maximum
+//!   away from the process at once, the running code of a callback included (measured with the default maximum, about
+//!   1.4 MiB: 64 MiB of plain memory gone at each raise and at each lowering, 16,000 page faults to have it back). How much is wired is the callers' budget, as on
 //!   macOS (the arena's soft cap), never this module's.
 //!
 //! **A thread's role.** A deadline is MMCSS's "Pro Audio" task at `AVRT_PRIORITY_CRITICAL` (no privilege needed:
@@ -272,6 +275,23 @@ fn working_set() -> Option<(usize, usize)> {
     (ok != 0).then_some((min, max))
 }
 
+/// The maximum given with every new minimum: seven eighths of the machine's memory. The maximum is soft, so it holds no
+/// memory; it only has to be above what the process has, or the call itself takes the rest away (see the module doc).
+fn roomy_max() -> usize {
+    // `--cfg mutant_ws_max_low` (never in a normal build): tests/windows_lock_keeps_pages.rs fails.
+    if cfg!(mutant_ws_max_low) {
+        return 0;
+    }
+    physical_memory().map_or(0, |b| usize::try_from(b / 8 * 7).unwrap_or(usize::MAX))
+}
+
+/// A new minimum, under the roomy maximum. When the system refuses that one (a job's limit), under the lowest one that
+/// can carry `min`: the lock matters more.
+fn set_ws_min(min: usize, cur_max: usize, low_max: usize) -> Result<(), i32> {
+    set_working_set(min, cur_max.max(roomy_max()).max(low_max))
+        .or_else(|_| set_working_set(min, cur_max.max(low_max)))
+}
+
 fn set_working_set(min: usize, max: usize) -> Result<(), i32> {
     // SAFETY: the current-process pseudo-handle; plain values. Both limits soft (the system default).
     let ok = unsafe {
@@ -322,7 +342,7 @@ pub(super) fn lock(p: *const u8, len: usize) -> Result<(), i32> {
         let raised = want > cur_min;
         if raised {
             let gap = base_max.saturating_sub(base_min);
-            set_working_set(want, cur_max.max(want.saturating_add(gap)))?;
+            set_ws_min(want, cur_max, want.saturating_add(gap))?;
         }
         // SAFETY: as above.
         if unsafe { VirtualLock(p.cast(), len) } == 0 {
@@ -330,7 +350,7 @@ pub(super) fn lock(p: *const u8, len: usize) -> Result<(), i32> {
             if raised {
                 // The raise bought nothing: put the working set back as it was (best effort; a minimum left high
                 // only keeps pages resident).
-                let _ = set_working_set(cur_min, cur_max);
+                let _ = set_ws_min(cur_min, cur_max, cur_max);
             }
             return Err(e);
         }
@@ -363,7 +383,7 @@ pub(super) fn unlock(p: *const u8, len: usize) {
     };
     if cur_min > want.saturating_add(WS_SHRINK_SLACK) || (ws.locked == 0 && cur_min > base_min) {
         // Best effort: a minimum left high only keeps pages resident.
-        let _ = set_working_set(want, cur_max.max(want));
+        let _ = set_ws_min(want, cur_max, want);
     }
 }
 

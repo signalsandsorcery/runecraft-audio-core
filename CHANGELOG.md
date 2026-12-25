@@ -2,6 +2,15 @@
 
 Runecraft is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## Unreleased
+
+### Fixed
+
+- `runecraft-rt` on Windows: locking memory, and releasing it, no longer takes the process's other pages away. The call
+  that makes room for a lock carried a low upper limit, and Windows took every unlocked page over it from the process at
+  once: the code and the data of a callback running meanwhile came back one page fault at a time (measured: a 1 ms
+  thread that needs 7 us once took 1.3 ms). The upper limit now stays above what the process has. No public API change.
+
 ## runecraft-ipc 0.4.2 (2026-12-24)
 
 The other four crates stay at 0.4.1.
