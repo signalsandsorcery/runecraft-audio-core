@@ -10,6 +10,10 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
   that makes room for a lock carried a low upper limit, and Windows took every unlocked page over it from the process at
   once: the code and the data of a callback running meanwhile came back one page fault at a time (measured: a 1 ms
   thread that needs 7 us once took 1.3 ms). The upper limit now stays above what the process has. No public API change.
+- `runecraft-ipc` on Windows: a child's stderr no longer loses its end. The queue between the child and the caller held 64
+  writes, however small, and dropped the newest: of 20 KB written in short lines two thirds were gone, the last line, which
+  says why the child failed, among them. It now holds 256 KiB and drops the oldest. `stderr_dropped` counts them as
+  before. No public API change.
 
 ## runecraft-ipc 0.4.2 (2026-12-24)
 

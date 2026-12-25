@@ -240,7 +240,7 @@ impl Child {
         self.job.as_handle()
     }
 
-    /// The bytes of the child's stderr dropped because the pump's bounded queue was full (`childStderrDropped`):
+    /// The bytes of the child's stderr dropped because the pump's bounded queue was full, the oldest first (`childStderrDropped`):
     /// stderr never blocks the child, nor a control frame.
     pub fn stderr_dropped(&self) -> u64 {
         self.stderr_dropped.load(Ordering::Acquire)
@@ -652,11 +652,65 @@ const CHILD_MITIGATIONS: u64 = (1 << 52) /* IMAGE_LOAD_NO_REMOTE_ALWAYS_ON */
     | (1 << 56) /* IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON */
     | (1 << 60) /* IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON */;
 
+/// The most stderr bytes that wait for the caller ([`StderrQueue`]).
+const STDERR_QUEUE: usize = 256 * 1024;
+
+/// The child's stderr between the pump's two threads: at most [`STDERR_QUEUE`] bytes, however small the child's writes
+/// are. When it is full the oldest bytes go: a program's last words say why it failed.
+#[derive(Default)]
+struct StderrQueue {
+    /// The bytes, and whether the child's end has closed.
+    waiting: std::sync::Mutex<(std::collections::VecDeque<u8>, bool)>,
+    more: std::sync::Condvar,
+}
+
+impl StderrQueue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (std::collections::VecDeque<u8>, bool)> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Add `chunk` (at most [`STDERR_QUEUE`] bytes) and return how many older bytes had to go. Never blocks on the
+    /// caller's reader.
+    fn push(&self, chunk: &[u8]) -> u64 {
+        let mut g = self.lock();
+        // The mutation check (never in a normal build): a full queue blocks the pump (so the child's stderr, and then
+        // the child, block). The flood test must fail.
+        while cfg!(mutant_stderr_blocks) && g.0.len() + chunk.len() > STDERR_QUEUE {
+            drop(g);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            g = self.lock();
+        }
+        let over = (g.0.len() + chunk.len()).saturating_sub(STDERR_QUEUE);
+        g.0.drain(..over);
+        g.0.extend(chunk);
+        self.more.notify_one();
+        over as u64
+    }
+
+    /// The child's end has closed: [`StderrQueue::take`] gives what is left, then nothing.
+    fn close(&self) {
+        self.lock().1 = true;
+        self.more.notify_one();
+    }
+
+    /// Everything that waits, into `out`; waits for some. False once the queue is closed and empty.
+    fn take(&self, out: &mut Vec<u8>) -> bool {
+        out.clear();
+        let g = self.lock();
+        let mut g = self
+            .more
+            .wait_while(g, |(bytes, closed)| bytes.is_empty() && !*closed)
+            .unwrap_or_else(|p| p.into_inner());
+        out.extend(g.0.drain(..));
+        !out.is_empty()
+    }
+}
+
 /// The spawn: `s` with `end`'s pipe name as its first argument, in a job of its own, suspended until its job
 /// membership is verified. Every failure after the process exists terminates it before it runs.
 /// The child's stderr, pumped: connect the stderr pipe, run the channel's peer check (a refusal terminates the
-/// child's job, as our kill), then read it into a bounded queue (64 chunks) that a second thread writes to `sink`. A
-/// full queue drops the chunk and counts its bytes in `dropped`: the child's stderr never blocks the child, nor any
+/// child's job, as our kill), then read it into a bounded queue ([`StderrQueue`]) that a second thread writes to `sink`.
+/// A full queue drops its oldest bytes and counts them in `dropped`: the child's stderr never blocks the child, nor any
 /// control frame. Both threads end when the child's end closes.
 #[allow(clippy::too_many_arguments)]
 fn pump_stderr(
@@ -698,10 +752,12 @@ fn pump_stderr(
                 Ok(p) => p,
                 Err(_) => return,
             };
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+            let queue = std::sync::Arc::new(StderrQueue::default());
+            let taken = queue.clone();
             let writer = std::thread::spawn(move || {
-                for chunk in rx {
-                    if sink.write_all(&chunk).is_err() {
+                let mut out = Vec::new();
+                while taken.take(&mut out) {
+                    if sink.write_all(&out).is_err() {
                         break;
                     }
                 }
@@ -711,22 +767,11 @@ fn pump_stderr(
                 match pipe.read_chunk(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let chunk = buf[..n].to_vec();
-                        // The mutation check (never in a normal build): a full queue blocks the pump (so the child's
-                        // stderr, and then the child, block). The flood test must fail.
-                        if cfg!(mutant_stderr_blocks) {
-                            if tx.send(chunk).is_err() {
-                                break;
-                            }
-                        } else if let Err(std::sync::mpsc::TrySendError::Full(c)) =
-                            tx.try_send(chunk)
-                        {
-                            dropped.fetch_add(c.len() as u64, Ordering::AcqRel);
-                        }
+                        dropped.fetch_add(queue.push(&buf[..n]), Ordering::AcqRel);
                     }
                 }
             }
-            drop(tx);
+            queue.close();
             let _ = writer.join();
         })
         .map(|_| ())

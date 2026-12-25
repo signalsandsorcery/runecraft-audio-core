@@ -93,6 +93,16 @@ fn child_entry() {
             tx.send(b"done", &[], soon()).unwrap();
             std::thread::sleep(Duration::from_secs(5));
         }
+        "stderr-small" => {
+            runecraft_ipc::channel::windows::redirect_stderr(&take_child_stderr().unwrap())
+                .unwrap();
+            for i in 0..3000 {
+                eprintln!("small line {i}");
+            }
+            let (mut tx, _rx) = end.connect(0).unwrap();
+            tx.send(b"done", &[], soon()).unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        }
         "stderr-flood" => {
             runecraft_ipc::channel::windows::redirect_stderr(&take_child_stderr().unwrap())
                 .unwrap();
@@ -103,6 +113,7 @@ fn child_entry() {
                 let _ = std::io::Write::write_all(&mut err, &line);
                 let _ = std::io::Write::write_all(&mut err, b"\n");
             }
+            eprintln!("the last words");
             let (mut tx, _rx) = end.connect(0).unwrap();
             tx.send(b"aftr", &[], soon()).unwrap();
             std::thread::sleep(Duration::from_secs(5));
@@ -339,6 +350,37 @@ fn a_child_stderr_reaches_the_caller() {
     leader.kill_group().unwrap();
 }
 
+/// What `r` gives until it ends with `last`, or until the child has gone.
+fn read_until(r: &mut std::io::PipeReader, last: &str) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    let until = soon();
+    while !got.ends_with(last.as_bytes()) && Instant::now() < until {
+        let n = std::io::Read::read(r, &mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8(got).unwrap()
+}
+
+/// Many small lines written at once, before the caller reads any: every one arrives and none is counted as dropped. The
+/// pump's queue is bounded in bytes, not in writes.
+#[test]
+fn many_small_stderr_lines_all_reach_the_caller() {
+    let (mut r, w) = std::io::pipe().unwrap();
+    let (p, c) = channel_pair().unwrap();
+    let leader = spawn_group_part("stderr-small", c, &w);
+    drop(w);
+    let (_tx, mut rx) = p.bind(&leader).unwrap();
+    assert_eq!(recv_exact(&mut rx, 4, &mut Vec::new()), b"done");
+    let text = read_until(&mut r, "small line 2999\n");
+    let missing = (0..3000).find(|i| !text.contains(&format!("small line {i}\n")));
+    assert_eq!((missing, leader.stderr_dropped()), (None, 0));
+    leader.kill_group().unwrap();
+}
+
 /// The group's members are the job's process list: the leader and what it started (a grandchild too), and none
 /// once the group is killed and the leader reaped.
 #[test]
@@ -408,12 +450,13 @@ fn a_broken_pipe_is_ready() {
 }
 
 /// A flood of stderr that nobody drains never blocks the child nor its control frame: the pump's bounded queue drops
-/// what does not fit and counts it. `--cfg mutant_stderr_blocks` (a full queue blocks the pump) must fail this.
+/// what does not fit, the oldest first, and counts it: the child's last words reach a caller that reads late. `--cfg mutant_stderr_blocks` (a full queue blocks the pump) must fail this.
 #[test]
 fn a_stderr_flood_never_blocks_the_child() {
-    let (_r, w) = std::io::pipe().unwrap(); // the capture is never read
+    let (mut capture, w) = std::io::pipe().unwrap(); // not read before the control frame is here
     let (p, c) = channel_pair().unwrap();
     let leader = spawn_group_part("stderr-flood", c, &w);
+    drop(w);
     let (_tx, mut rx) = p.bind(&leader).unwrap();
     let mut buf = [0u8; 8];
     let mut objs = Vec::new();
@@ -434,6 +477,8 @@ fn a_stderr_flood_never_blocks_the_child() {
         leader.stderr_dropped() > 0,
         "the flood was dropped with a count"
     );
+    let text = read_until(&mut capture, "the last words\n");
+    assert!(text.ends_with("the last words\n"), "{} bytes", text.len());
     leader.kill_group().unwrap();
 }
 
