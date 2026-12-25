@@ -1,6 +1,7 @@
 //! POSIX / Darwin calls of the realtime floor: the memory queries, prefaulting, the wired regions and ranges, the
-//! stack wiring and the wire limits, a thread's QoS class and time-constraint policy, the raw stderr write. The Windows
-//! bodies are in `os/win.rs` (its own module doc: the memlock limit's counterpart, MMCSS and the thread priorities);
+//! stack wiring and the wire limits, a thread's QoS class and time-constraint policy, the raw stderr write. What each
+//! does is said here; how, in one file for each system: `os/macos.rs`, `os/linux.rs`, `os/unix.rs` (what those two
+//! share) and `os/win.rs` (its own module doc: the memlock limit's counterpart, MMCSS and the thread priorities);
 //! an `errno` field there carries a Win32 error code, which `std::io::Error::from_raw_os_error` reads on Windows.
 //!
 //! SAFETY contract of this module: every function takes only owned Rust values or borrowed file descriptors that the
@@ -8,99 +9,43 @@
 //! length is passed with it; nothing returned to the caller borrows C memory (strings are copied out before the call's
 //! buffer goes away); no function retains a pointer after it returns.
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use crate::clock::ns_to_ticks;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// The Linux bodies of the memory queries (`/proc`, pressure-stall information).
-#[cfg(target_os = "linux")]
-mod linux;
+/// The bodies that macOS and Linux share.
+#[cfg(unix)]
+mod unix;
+
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), path = "os/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "os/linux.rs")]
+#[cfg_attr(windows, path = "os/win.rs")]
+mod platform;
+
 /// The per-OS bodies of the realtime role grant.
 mod role;
-#[cfg(windows)]
-mod win;
+
 /// The process-wide error mode (Windows): no system error dialog ever blocks a failed load. Called once at start-up by
 /// the host and as a child's first call.
 #[cfg(windows)]
-pub use win::set_error_mode;
-
-// The codes an error carries when the OS gave none: errno values on unix, Win32 codes on Windows.
-#[cfg(unix)]
-const E_NOMEM: i32 = libc::ENOMEM;
-#[cfg(unix)]
-const E_INVAL: i32 = libc::EINVAL;
-#[cfg(windows)]
-const E_NOMEM: i32 = win::ERR_NOMEM;
-#[cfg(windows)]
-const E_INVAL: i32 = win::ERR_INVAL;
+pub use platform::set_error_mode;
 
 /// `write(2)` of `bytes` to fd 2, with no allocation and no lock (the panic hook's realtime path). Windows: `WriteFile`
 /// to the stderr handle.
 pub fn write_stderr_raw(bytes: &[u8]) {
-    #[cfg(unix)]
-    // SAFETY: the buffer is a live slice passed with its real length; fd 2 may be closed (the call then fails).
-    unsafe {
-        let _ = libc::write(2, bytes.as_ptr().cast(), bytes.len());
-    }
-    #[cfg(windows)]
-    win::write_stderr(bytes);
+    platform::write_stderr(bytes);
 }
 
 /// The process's minor page faults so far (`getrusage(RUSAGE_SELF).ru_minflt`; macOS has no per-thread
 /// count). A bench reads it on control before and after a publish (the callback never faults a page in). 0 on error.
 /// Windows: `PageFaultCount`, soft and hard faults together.
 pub fn minor_faults() -> u64 {
-    #[cfg(unix)]
-    {
-        let mut ru = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        // SAFETY: `ru` is a valid, writable rusage; getrusage writes it whole on success.
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, ru.as_mut_ptr()) } != 0 {
-            return 0;
-        }
-        // SAFETY: getrusage returned 0, so it initialised `ru` (and it was zeroed before).
-        unsafe { ru.assume_init() }.ru_minflt.max(0) as u64
-    }
-    #[cfg(windows)]
-    {
-        win::minor_faults()
-    }
+    platform::minor_faults()
 }
 
 /// Physical memory in bytes (macOS `hw.memsize`; elsewhere `_SC_PHYS_PAGES` × page size). The audio engine's wired
 /// budget is `min(1 GiB, this / 16)`. None when the query fails.
 pub fn physical_memory() -> Option<u64> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let mut v: u64 = 0;
-        let mut len = std::mem::size_of::<u64>();
-        // SAFETY: the name is a NUL-terminated literal; v and len are live, len holds v's size.
-        let rc = unsafe {
-            libc::sysctlbyname(
-                c"hw.memsize".as_ptr(),
-                (&mut v as *mut u64).cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        (rc == 0 && len == std::mem::size_of::<u64>() && v > 0).then_some(v)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: sysconf has no memory preconditions.
-        let (pages, size) = unsafe {
-            (
-                libc::sysconf(libc::_SC_PHYS_PAGES),
-                libc::sysconf(libc::_SC_PAGESIZE),
-            )
-        };
-        (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
-    }
-    #[cfg(windows)]
-    {
-        win::physical_memory()
-    }
+    platform::physical_memory()
 }
 
 /// The kernel's memory-pressure level: macOS `kern.memorystatus_vm_pressure_level`, read
@@ -112,30 +57,7 @@ pub fn physical_memory() -> Option<u64> {
 /// normal; None on a kernel without it. Always None on Windows (it offers only a low / high notification, not these
 /// levels).
 pub fn memory_pressure_level() -> Option<u32> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let mut v: libc::c_int = 0;
-        let mut len = std::mem::size_of::<libc::c_int>();
-        // SAFETY: the name is a NUL-terminated literal; v and len are live, len holds v's size.
-        let rc = unsafe {
-            libc::sysctlbyname(
-                c"kern.memorystatus_vm_pressure_level".as_ptr(),
-                (&mut v as *mut libc::c_int).cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        (rc == 0 && len == std::mem::size_of::<libc::c_int>()).then_some(v as u32)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::memory_pressure_level()
-    }
-    #[cfg(windows)]
-    {
-        None
-    }
+    platform::memory_pressure_level()
 }
 
 /// This process's memory, in bytes (the resident-size model).
@@ -167,55 +89,12 @@ impl ProcessMemory {
 /// The current process's resident size (macOS `proc_pid_rusage(RUSAGE_INFO_V2)`; Linux `/proc/self/statm`; Windows
 /// the working set, with the commit charge as `footprint`).
 pub fn process_memory() -> Option<ProcessMemory> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: an all-zero rusage_info_v2 (plain integers) is a valid out-parameter.
-        let mut ri: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
-        // SAFETY: ri is a live rusage_info_v2, which is what the RUSAGE_INFO_V2 flavour writes; the pid is our own.
-        let rc = unsafe {
-            libc::proc_pid_rusage(
-                std::process::id() as libc::c_int,
-                libc::RUSAGE_INFO_V2,
-                (&mut ri as *mut libc::rusage_info_v2).cast(),
-            )
-        };
-        (rc == 0).then_some(ProcessMemory {
-            resident: ri.ri_resident_size,
-            footprint: ri.ri_phys_footprint,
-            wired: ri.ri_wired_size,
-        })
-    }
-    #[cfg(target_os = "ios")]
-    {
-        None
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let resident = linux::resident_bytes("/proc/self/statm", page_size() as u64)?;
-        Some(ProcessMemory {
-            resident,
-            footprint: resident,
-            wired: 0,
-        })
-    }
-    #[cfg(windows)]
-    {
-        win::process_memory()
-    }
+    platform::process_memory()
 }
 
 /// The VM page size (16 KiB on Apple silicon; 4 KiB on Windows).
 pub fn page_size() -> usize {
-    #[cfg(unix)]
-    {
-        // SAFETY: sysconf has no memory preconditions.
-        let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if p > 0 { p as usize } else { 4096 }
-    }
-    #[cfg(windows)]
-    {
-        win::page_size()
-    }
+    platform::page_size()
 }
 
 /// Another process's resident size (for a render set's RAM admission: the live plugin-host child's RSS). macOS
@@ -223,44 +102,7 @@ pub fn page_size() -> usize {
 /// `/proc/<pid>/statm`'s resident pages (`footprint` equals `resident`, `wired` is 0). Windows: the working set, with
 /// the commit charge as `footprint`, through `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`.
 pub fn process_memory_of(pid: u32) -> Option<ProcessMemory> {
-    #[cfg(target_os = "macos")]
-    {
-        let pid = libc::c_int::try_from(pid).ok().filter(|p| *p > 0)?;
-        // SAFETY: an all-zero rusage_info_v2 (plain integers) is a valid out-parameter.
-        let mut ri: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
-        // SAFETY: ri is a live rusage_info_v2, which is what the RUSAGE_INFO_V2 flavour writes; the kernel checks the
-        // pid and the caller's right to read it (an error return, never a write).
-        let rc = unsafe {
-            libc::proc_pid_rusage(
-                pid,
-                libc::RUSAGE_INFO_V2,
-                (&mut ri as *mut libc::rusage_info_v2).cast(),
-            )
-        };
-        (rc == 0).then_some(ProcessMemory {
-            resident: ri.ri_resident_size,
-            footprint: ri.ri_phys_footprint,
-            wired: ri.ri_wired_size,
-        })
-    }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = pid;
-        None
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let resident = linux::resident_bytes(&linux::statm_path(pid)?, page_size() as u64)?;
-        Some(ProcessMemory {
-            resident,
-            footprint: resident,
-            wired: 0,
-        })
-    }
-    #[cfg(windows)]
-    {
-        win::process_memory_of(pid)
-    }
+    platform::process_memory_of(pid)
 }
 
 /// Memory the system can give without paging, in bytes ("freePhysical"):
@@ -274,57 +116,7 @@ pub fn process_memory_of(pid: u32) -> Option<ProcessMemory> {
 /// `MemAvailable` (the kernel's estimate of what it can give without swapping: free plus reclaimable). Windows:
 /// `GlobalMemoryStatusEx.ullAvailPhys` (the free, zeroed and standby lists).
 pub fn available_memory() -> Option<u64> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        unsafe extern "C" {
-            static mach_task_self_: libc::mach_port_t;
-            fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> i32;
-            // libc's binding is deprecated in favour of the mach2 crate; one declaration here keeps the dependency
-            // list as it is (deps.md). `<mach/mach_init.h>`: `mach_port_t mach_host_self(void)`.
-            fn mach_host_self() -> libc::mach_port_t;
-        }
-        // SAFETY: mach_host_self has no preconditions; it returns a send right (a user reference) that is released
-        // below on every path.
-        let host = unsafe { mach_host_self() };
-        // SAFETY: an all-zero vm_statistics64 (plain integers) is a valid out-parameter.
-        let mut st: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_VM_INFO64_COUNT;
-        // SAFETY: st is a live vm_statistics64 and count its size in integer_t units, which is what HOST_VM_INFO64
-        // writes (at most count units; count is updated to what was written).
-        let kr = unsafe {
-            libc::host_statistics64(
-                host,
-                libc::HOST_VM_INFO64,
-                (&mut st as *mut libc::vm_statistics64).cast(),
-                &mut count,
-            )
-        };
-        // SAFETY: the host send right from mach_host_self above, released once; mach_task_self_ is the process-global
-        // task port name, set before main and never changed.
-        unsafe {
-            mach_port_deallocate(mach_task_self_, host);
-        }
-        if kr != 0 {
-            return None;
-        }
-        let free = u64::from(st.free_count);
-        let spec = u64::from(st.speculative_count);
-        let purge = u64::from(st.purgeable_count);
-        let inactive = u64::from(st.inactive_count);
-        let pages = free
-            .saturating_add(spec)
-            .saturating_add(purge)
-            .saturating_add(inactive);
-        Some(pages.saturating_mul(page_size() as u64))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::available_memory()
-    }
-    #[cfg(windows)]
-    {
-        win::available_memory()
-    }
+    platform::available_memory()
 }
 
 // ---------- Prefault ("no page faults on the realtime path") ----------
@@ -605,34 +397,9 @@ impl LockedRegion {
             .map(|b| b / page * page)
             .ok_or(MapError {
                 bytes,
-                errno: E_NOMEM,
+                errno: platform::ERR_NOMEM,
             })?;
-        #[cfg(unix)]
-        // SAFETY: a fresh private anonymous mapping at an address of the kernel's choosing touches no existing memory.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                mapped,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        #[cfg(unix)]
-        if p == libc::MAP_FAILED {
-            let errno = std::io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::ENOMEM);
-            return Err(MapError { bytes, errno });
-        }
-        #[cfg(unix)]
-        let ptr = std::ptr::NonNull::new(p.cast::<u8>()).ok_or(MapError {
-            bytes,
-            errno: libc::ENOMEM,
-        })?;
-        #[cfg(windows)]
-        let ptr = win::map(mapped).map_err(|errno| MapError { bytes, errno })?;
+        let ptr = platform::map(mapped).map_err(|errno| MapError { bytes, errno })?;
         REGION_MAPPED_BYTES.fetch_add(mapped, Ordering::Relaxed);
         Ok(LockedRegion {
             ptr,
@@ -699,19 +466,7 @@ impl LockedRegion {
         if self.is_locked() || self.mapped == 0 {
             return Ok(());
         }
-        #[cfg(unix)]
-        // SAFETY: the region's own mapping, address and length (contract).
-        if unsafe { libc::mlock(self.ptr.as_ptr().cast(), self.mapped) } != 0 {
-            let errno = std::io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EAGAIN);
-            return Err(LockError {
-                bytes: self.mapped,
-                errno,
-            });
-        }
-        #[cfg(windows)]
-        if let Err(errno) = win::lock(self.ptr.as_ptr(), self.mapped) {
+        if let Err(errno) = platform::lock(self.ptr.as_ptr(), self.mapped) {
             return Err(LockError {
                 bytes: self.mapped,
                 errno,
@@ -736,13 +491,7 @@ impl LockedRegion {
         {
             return;
         }
-        #[cfg(unix)]
-        // SAFETY: the region's own mapping, address and length (contract).
-        unsafe {
-            libc::munlock(self.ptr.as_ptr().cast(), self.mapped)
-        };
-        #[cfg(windows)]
-        win::unlock(self.ptr.as_ptr(), self.mapped);
+        platform::unlock(self.ptr.as_ptr(), self.mapped);
         REGION_WIRED_BYTES.fetch_sub(self.mapped, Ordering::Relaxed);
     }
 
@@ -765,14 +514,8 @@ impl LockedRegion {
 
     /// Complete [`LockedRegion::begin_unlock`]: `munlock`.
     pub fn finish_unlock(&self) {
-        #[cfg(unix)]
-        // SAFETY: the region's own mapping, address and length (contract); begin_unlock cleared the flag, so this is
-        // the one `munlock` of this lock.
-        unsafe {
-            libc::munlock(self.ptr.as_ptr().cast(), self.mapped)
-        };
-        #[cfg(windows)]
-        win::unlock(self.ptr.as_ptr(), self.mapped);
+        // begin_unlock cleared the flag, so this is the one `munlock` of this lock.
+        platform::unlock(self.ptr.as_ptr(), self.mapped);
         REGION_WIRED_BYTES.fetch_sub(self.mapped, Ordering::Relaxed);
     }
 
@@ -782,22 +525,7 @@ impl LockedRegion {
             return 0;
         }
         let page = page_size();
-        #[cfg(unix)]
-        {
-            let mut v = vec![0u8; self.mapped / page];
-            // SAFETY: the region's own mapping; v holds one byte per page of it.
-            let rc = unsafe {
-                libc::mincore(self.ptr.as_ptr().cast(), self.mapped, v.as_mut_ptr().cast())
-            };
-            if rc != 0 {
-                return 0;
-            }
-            v.iter().filter(|b| **b & 1 != 0).count()
-        }
-        #[cfg(windows)]
-        {
-            win::resident_pages(self.ptr.as_ptr(), self.mapped, page)
-        }
+        platform::resident_pages(self.ptr.as_ptr(), self.mapped, page)
     }
 
     /// Bytes mapped by every live region of this process (an exact ledger for leak tests).
@@ -816,17 +544,9 @@ impl Drop for LockedRegion {
     fn drop(&mut self) {
         self.unlock();
         if self.mapped != 0 {
-            #[cfg(unix)]
-            // SAFETY: the region's own mapping; no slice borrowed from it can outlive `self` (contract).
-            unsafe {
-                libc::munmap(self.ptr.as_ptr().cast(), self.mapped)
-            };
-            #[cfg(windows)]
-            // SAFETY: the region's own mapping, from `win::map`, released once; no slice borrowed from it can outlive
-            // `self` (contract).
-            unsafe {
-                win::unmap(self.ptr.as_ptr())
-            };
+            // SAFETY: the region's own mapping, from `platform::map`, released once; no slice borrowed from it can
+            // outlive `self` (contract).
+            unsafe { platform::unmap(self.ptr.as_ptr(), self.mapped) };
             REGION_MAPPED_BYTES.fetch_sub(self.mapped, Ordering::Relaxed);
         }
     }
@@ -1012,13 +732,8 @@ impl Drop for WiredRange {
             return;
         }
         if !cfg!(mutant_wired_range_kept) {
-            #[cfg(unix)]
-            // SAFETY: the range this guard's `mlock` wired (section contract); munlock changes no contents.
-            unsafe {
-                libc::munlock(self.start as *const libc::c_void, self.len)
-            };
-            #[cfg(windows)]
-            win::unlock(self.start as *const u8, self.len);
+            // The range this guard's `mlock` wired (section contract).
+            platform::unlock(self.start as *const u8, self.len);
         }
         RANGE_WIRED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
     }
@@ -1051,19 +766,11 @@ pub unsafe fn wire_range(addr: *const u8, len: usize) -> Result<WiredRange, Lock
         .map(|e| e & !(page - 1))
         .ok_or(LockError {
             bytes: len,
-            errno: E_INVAL,
+            errno: platform::ERR_INVAL,
         })?;
     let bytes = end - start;
-    #[cfg(unix)]
-    // SAFETY: the caller's contract: a live mapping of this process; mlock changes no contents.
-    if unsafe { libc::mlock(start as *const libc::c_void, bytes) } != 0 {
-        let errno = std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EAGAIN);
-        return Err(LockError { bytes, errno });
-    }
-    #[cfg(windows)]
-    if let Err(errno) = win::lock(start as *const u8, bytes) {
+    // The caller's contract: a live mapping of this process.
+    if let Err(errno) = platform::lock(start as *const u8, bytes) {
         return Err(LockError { bytes, errno });
     }
     RANGE_WIRED_BYTES.fetch_add(bytes, Ordering::Relaxed);
@@ -1077,26 +784,7 @@ pub unsafe fn wire_range(addr: *const u8, len: usize) -> Result<WiredRange, Lock
 /// guard page and the stack-overflow guarantee region are never named); a Windows stack is committed lazily, so
 /// [`wire_stack_top`] and [`stack_high_water`] commit the pages they name first, from the top down.
 pub fn stack_bounds() -> Option<(usize, usize)> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        // SAFETY: pthread_self is the calling thread, alive for the call; both calls only read its pthread struct.
-        let (top, size) = unsafe {
-            let t = libc::pthread_self();
-            (
-                libc::pthread_get_stackaddr_np(t) as usize,
-                libc::pthread_get_stacksize_np(t),
-            )
-        };
-        (top > 0 && size > 0).then_some((top, size))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::stack_bounds()
-    }
-    #[cfg(windows)]
-    {
-        win::stack_bounds()
-    }
+    platform::stack_bounds()
 }
 
 /// On the thread itself, before it enters realtime: wire the top `bytes` of its own
@@ -1106,7 +794,7 @@ pub fn wire_stack_top(bytes: usize) -> Result<WiredRange, LockError> {
     let Some((top, size)) = stack_bounds() else {
         return Err(LockError {
             bytes,
-            errno: E_INVAL,
+            errno: platform::ERR_INVAL,
         });
     };
     let page = page_size();
@@ -1115,8 +803,7 @@ pub fn wire_stack_top(bytes: usize) -> Result<WiredRange, LockError> {
         .checked_add(page - 1)
         .map_or(usize::MAX, |b| b & !(page - 1))
         .min(size.saturating_sub(page) & !(page - 1));
-    #[cfg(windows)]
-    win::commit_stack_down_to(top - want);
+    platform::commit_stack_down_to(top - want);
     // SAFETY: [top - want, top) lies inside this thread's own stack (clamped above), mapped for the thread's life; the
     // guard is dropped on this thread before it ends (the function's rule; section contract).
     unsafe { wire_range((top - want) as *const u8, want) }
@@ -1188,8 +875,7 @@ pub fn stack_high_water(probe: impl FnOnce()) -> Option<StackWater> {
     let page = page_size();
     // Two pages above the bottom: never the guard page.
     let lo = (top - size + 2 * page + 7) & !7;
-    #[cfg(windows)]
-    win::commit_stack_down_to(lo);
+    platform::commit_stack_down_to(lo);
     let hi = paint_below(lo);
     probe();
     let dirty = lowest_dirty(lo, hi);
@@ -1204,60 +890,13 @@ pub fn stack_high_water(probe: impl FnOnce()) -> Option<StackWater> {
 /// fail, which is how the unwired fallback is exercised end to end. True on success. Windows: the floor's own
 /// soft limit on the bytes it locks (`os/win.rs`; always true).
 pub fn set_memlock_soft_limit(bytes: u64) -> bool {
-    #[cfg(windows)]
-    {
-        win::set_memlock_soft(bytes);
-        true
-    }
-    #[cfg(unix)]
-    // SAFETY: an all-zero rlimit is a valid out-parameter; both calls take a live rlimit.
-    unsafe {
-        let mut lim: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) != 0 {
-            return false;
-        }
-        lim.rlim_cur = (bytes as libc::rlim_t).min(lim.rlim_max);
-        libc::setrlimit(libc::RLIMIT_MEMLOCK, &lim) == 0
-    }
+    platform::set_memlock_soft_limit(bytes)
 }
 
 /// The kernel's wire limits (macOS): `vm.user_wire_limit` (per process) and
 /// `vm.global_user_wire_limit` (all user wiring), in bytes. None for a sysctl that fails, and on other targets.
 pub fn user_wire_limits() -> (Option<u64>, Option<u64>) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        (
-            sysctl_uint(c"vm.user_wire_limit"),
-            sysctl_uint(c"vm.global_user_wire_limit"),
-        )
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        (None, None)
-    }
-}
-
-/// An unsigned sysctl of 4 or 8 bytes, by name.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn sysctl_uint(name: &std::ffi::CStr) -> Option<u64> {
-    let mut v: u64 = 0;
-    let mut len = std::mem::size_of::<u64>();
-    // SAFETY: the name is NUL-terminated and live; v and len are live, len holds v's size (the kernel writes at most
-    // len bytes and sets len to what it wrote).
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            (&mut v as *mut u64).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    match (rc, len) {
-        // Little-endian: a 4-byte value lands in v's low half, the high half stays 0.
-        (0, 4) | (0, 8) => Some(v),
-        _ => None,
-    }
+    platform::user_wire_limits()
 }
 
 // ---------- The main image's segments (step 8's wiring) ----------
@@ -1292,81 +931,16 @@ impl ImageSegment {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-unsafe extern "C" {
-    /// `<mach/mach_init.h>`: the task's own port name, set before main and never changed (as `bridge.rs` reads it).
-    static mach_task_self_: libc::mach_port_t;
-    /// `<mach-o/dyld.h>`; the header is opaque here (only handed back to `getsegmentdata`).
-    fn _dyld_get_image_header(image_index: u32) -> *const libc::c_void;
-    fn getsegmentdata(
-        mhp: *const libc::c_void,
-        segname: *const libc::c_char,
-        size: *mut libc::c_ulong,
-    ) -> *mut u8;
-    fn mach_vm_region(
-        target_task: libc::mach_port_t,
-        address: *mut u64,
-        size: *mut u64,
-        flavor: libc::c_int,
-        info: *mut libc::c_int,
-        info_cnt: *mut u32,
-        object_name: *mut libc::mach_port_t,
-    ) -> libc::c_int;
-}
-
 /// The main executable's `__TEXT`, `__DATA_CONST` and `__DATA` segments (those it has). Empty on other targets (on
 /// Windows the PE sections are the counterpart, not read yet).
 pub fn image_segments() -> Vec<ImageSegment> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        // SAFETY: image 0 is the main executable, mapped for the process's life (section contract).
-        let mh = unsafe { _dyld_get_image_header(0) };
-        if mh.is_null() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for (name, c) in [
-            ("__TEXT", c"__TEXT"),
-            ("__DATA_CONST", c"__DATA_CONST"),
-            ("__DATA", c"__DATA"),
-        ] {
-            let mut size: libc::c_ulong = 0;
-            // SAFETY: mh is the live 64-bit header (the host application's targets are 64-bit); the name is NUL-terminated; size is
-            // a live out-parameter.
-            let p = unsafe { getsegmentdata(mh, c.as_ptr(), &mut size) };
-            if !p.is_null() && size > 0 {
-                out.push(ImageSegment {
-                    name,
-                    addr: p as usize,
-                    size: size as usize,
-                });
-            }
-        }
-        out
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        Vec::new()
-    }
+    platform::image_segments()
 }
 
 /// `mlock` a segment of the main image (section contract). [`LockError`] (the segment's bytes, the errno) when refused.
 pub fn lock_image_segment(seg: &ImageSegment) -> Result<(), LockError> {
-    lock_image_raw(seg).map_err(|errno| LockError::new(seg.size, errno))
-}
-
-fn lock_image_raw(seg: &ImageSegment) -> Result<(), i32> {
-    #[cfg(unix)]
-    // SAFETY: a range dyld mapped for the process's life (section contract); mlock changes no contents.
-    if unsafe { libc::mlock(seg.addr as *const libc::c_void, seg.size) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
-    }
-    #[cfg(windows)]
-    {
-        win::lock(seg.addr as *const u8, seg.size)
-    }
+    // A range dyld mapped for the process's life (section contract).
+    platform::lock(seg.addr as *const u8, seg.size).map_err(|errno| LockError::new(seg.size, errno))
 }
 
 /// The first `bytes` of a segment (clamped to it): a sub-range to probe one page of it.
@@ -1379,22 +953,8 @@ pub fn image_segment_prefix(seg: &ImageSegment, bytes: usize) -> ImageSegment {
 
 /// `munlock` a segment of the main image.
 pub fn unlock_image_segment(seg: &ImageSegment) -> Result<(), LockError> {
-    unlock_image_raw(seg).map_err(|errno| LockError::new(seg.size, errno))
-}
-
-fn unlock_image_raw(seg: &ImageSegment) -> Result<(), i32> {
-    #[cfg(unix)]
-    // SAFETY: as [`lock_image_segment`].
-    if unsafe { libc::munlock(seg.addr as *const libc::c_void, seg.size) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
-    }
-    #[cfg(windows)]
-    {
-        win::unlock(seg.addr as *const u8, seg.size);
-        Ok(())
-    }
+    platform::unlock_checked(seg.addr as *const u8, seg.size)
+        .map_err(|errno| LockError::new(seg.size, errno))
 }
 
 /// *(Test seam)* Maps every page of the main executable's `__TEXT` into the process: a volatile read of one byte
@@ -1454,101 +1014,9 @@ pub struct VmRegionInfo {
     pub ref_count: u32,
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct BasicInfo64 {
-    protection: i32,
-    max_protection: i32,
-    inheritance: u32,
-    shared: i32,
-    reserved: i32,
-    offset: u64,
-    behavior: i32,
-    user_wired_count: u16,
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct ExtendedInfo {
-    protection: i32,
-    user_tag: u32,
-    pages_resident: u32,
-    pages_shared_now_private: u32,
-    pages_swapped_out: u32,
-    pages_dirtied: u32,
-    ref_count: u32,
-    shadow_depth: u16,
-    external_pager: u8,
-    share_mode: u8,
-    pages_reusable: u32,
-}
-
 /// The VM map entry at or after `addr` in this task (None when the call fails, and on other targets).
 pub fn vm_region_info(addr: usize) -> Option<VmRegionInfo> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        const VM_REGION_BASIC_INFO_64: libc::c_int = 9;
-        const VM_REGION_EXTENDED_INFO: libc::c_int = 13;
-        let mut a = addr as u64;
-        let mut size = 0u64;
-        let mut basic = BasicInfo64::default();
-        let mut cnt = (std::mem::size_of::<BasicInfo64>() / 4) as u32;
-        let mut obj: libc::mach_port_t = 0;
-        // SAFETY: section contract: a read of our own task's map into a live struct of `cnt` 4-byte words.
-        let kr = unsafe {
-            mach_vm_region(
-                mach_task_self_,
-                &mut a,
-                &mut size,
-                VM_REGION_BASIC_INFO_64,
-                (&mut basic as *mut BasicInfo64).cast(),
-                &mut cnt,
-                &mut obj,
-            )
-        };
-        if kr != 0 {
-            return None;
-        }
-        let start = a;
-        let mut ext = ExtendedInfo::default();
-        let mut cnt = (std::mem::size_of::<ExtendedInfo>() / 4) as u32;
-        let mut a2 = start;
-        let mut size2 = 0u64;
-        // SAFETY: as above, the extended flavour into its own struct.
-        let kr = unsafe {
-            mach_vm_region(
-                mach_task_self_,
-                &mut a2,
-                &mut size2,
-                VM_REGION_EXTENDED_INFO,
-                (&mut ext as *mut ExtendedInfo).cast(),
-                &mut cnt,
-                &mut obj,
-            )
-        };
-        if kr != 0 {
-            return None;
-        }
-        Some(VmRegionInfo {
-            start,
-            size,
-            protection: basic.protection,
-            share_mode: ext.share_mode,
-            user_wired_count: basic.user_wired_count,
-            pages_resident: ext.pages_resident,
-            pages_shared_now_private: ext.pages_shared_now_private,
-            pages_swapped_out: ext.pages_swapped_out,
-            pages_dirtied: ext.pages_dirtied,
-            ref_count: ext.ref_count,
-        })
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        let _ = addr;
-        None
-    }
+    platform::vm_region_info(addr)
 }
 
 /// `OPEN_MAX` of `<sys/syslimits.h>`: the highest soft `RLIMIT_NOFILE` macOS's `setrlimit` accepts (more, and
@@ -1574,65 +1042,17 @@ impl NofileLimit {
     }
 }
 
-/// `rlim_t` is a `u64` on the host application's targets (macOS, 64-bit Linux); `RLIM_INFINITY` (macOS: `2^63 - 1`) reads as
-/// `u64::MAX`.
-#[cfg(unix)]
-fn rlim_u64(v: libc::rlim_t) -> u64 {
-    if v == libc::RLIM_INFINITY {
-        u64::MAX
-    } else {
-        v
-    }
-}
-
 /// This process's `RLIMIT_NOFILE`; None when `getrlimit` fails, and on Windows (no such limit: a process's handles
 /// are bounded only by its memory).
 pub fn nofile_limit() -> Option<NofileLimit> {
-    #[cfg(unix)]
-    {
-        rlimit(libc::RLIMIT_NOFILE)
-    }
-    #[cfg(windows)]
-    {
-        None
-    }
+    platform::nofile_limit()
 }
 
 /// This process's `RLIMIT_MEMLOCK` in bytes (the same pair's shape); None when
 /// `getrlimit` fails. Windows: the floor's own soft limit on the bytes it locks, and an unlimited hard limit
 /// (`os/win.rs`).
 pub fn memlock_limit() -> Option<NofileLimit> {
-    #[cfg(unix)]
-    {
-        rlimit(libc::RLIMIT_MEMLOCK)
-    }
-    #[cfg(windows)]
-    {
-        let (soft, hard) = win::memlock_limit();
-        Some(NofileLimit { soft, hard })
-    }
-}
-
-/// The resource argument's type of `getrlimit` / `setrlimit`: `c_int` on macOS (and musl), glibc's
-/// `__rlimit_resource_t` (`c_uint`) on Linux with glibc.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-type RlimitResource = libc::__rlimit_resource_t;
-#[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
-type RlimitResource = libc::c_int;
-
-#[cfg(unix)]
-fn rlimit(resource: RlimitResource) -> Option<NofileLimit> {
-    // SAFETY: an all-zero rlimit is a valid out-parameter; the call takes a live rlimit and keeps no pointer.
-    unsafe {
-        let mut lim: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(resource, &mut lim) != 0 {
-            return None;
-        }
-        Some(NofileLimit {
-            soft: rlim_u64(lim.rlim_cur),
-            hard: rlim_u64(lim.rlim_max),
-        })
-    }
+    platform::memlock_limit()
 }
 
 /// What [`raise_nofile_soft_limit`] did: the limit before and after (read back), the soft limit it asked for, and the
@@ -1673,15 +1093,7 @@ impl NofileRaise {
 /// `ceiling`, so never `RLIM_INFINITY`, and never lower than it is; the hard limit is kept. The engine calls it at
 /// start, before any thread is spawned. None when `getrlimit` fails, and on Windows.
 pub fn raise_nofile_soft_limit(ceiling: u64) -> Option<NofileRaise> {
-    #[cfg(unix)]
-    {
-        raise_soft_limit(libc::RLIMIT_NOFILE, ceiling)
-    }
-    #[cfg(windows)]
-    {
-        let _ = ceiling;
-        None
-    }
+    platform::raise_nofile_soft_limit(ceiling)
 }
 
 /// Raise this process's soft `RLIMIT_MEMLOCK` to its hard limit (an unprivileged
@@ -1689,92 +1101,21 @@ pub fn raise_nofile_soft_limit(ceiling: u64) -> Option<NofileRaise> {
 /// silence instruments. The engine calls it at start, before any thread is spawned, and logs the result once. Never
 /// lowers it. None when `getrlimit` fails. Windows: the floor's soft limit goes back to its hard one (unlimited).
 pub fn raise_memlock_soft_limit() -> Option<NofileRaise> {
-    #[cfg(unix)]
-    {
-        raise_soft_limit(libc::RLIMIT_MEMLOCK, u64::MAX)
-    }
-    #[cfg(windows)]
-    {
-        let before = memlock_limit()?;
-        if before.hard > before.soft {
-            win::set_memlock_soft(before.hard);
-        }
-        Some(NofileRaise {
-            before,
-            after: memlock_limit()?,
-            target: before.hard,
-            refused: None,
-        })
-    }
-}
-
-#[cfg(unix)]
-fn raise_soft_limit(resource: RlimitResource, ceiling: u64) -> Option<NofileRaise> {
-    let before = rlimit(resource)?;
-    let target = before.hard.min(ceiling);
-    let mut refused = None;
-    if target > before.soft {
-        // SAFETY: as in nofile_limit: a live local rlimit for each call, no pointer kept. `target` is at most
-        // `ceiling` and at most the hard limit, so `rlim_cur <= rlim_max` holds and no bit of the hard limit changes.
-        let rc = unsafe {
-            let mut lim: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(resource, &mut lim) == 0 {
-                // `u64::MAX` (an infinite hard limit) goes back as the kernel's `RLIM_INFINITY`.
-                lim.rlim_cur = if target == u64::MAX {
-                    lim.rlim_max
-                } else {
-                    target as libc::rlim_t
-                };
-                libc::setrlimit(resource, &lim)
-            } else {
-                -1
-            }
-        };
-        if rc != 0 {
-            refused = Some(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
-        }
-    }
-    Some(NofileRaise {
-        before,
-        after: rlimit(resource)?,
-        target,
-        refused,
-    })
+    platform::raise_memlock_soft_limit()
 }
 
 /// Put the calling thread in QoS class user-initiated (macOS; for load and hash threads).
 /// A scheduling hint, never a realtime class. False when refused, and always on other targets (on Windows a class is
 /// a grant that must be reverted: [`promote_current`]).
 pub fn set_thread_qos_user_initiated() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        // SAFETY: applies to the calling thread only; no pointers.
-        unsafe {
-            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0) == 0
-        }
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        false
-    }
+    platform::set_thread_qos_user_initiated()
 }
 
 /// Put the calling thread in QoS class user-interactive (macOS; for a stream thread, which fills the
 /// stream rings). A scheduling hint, never a realtime class: a starved stream thread shows as stream underruns, never
 /// as an xrun. False when refused, and always on other targets.
 pub fn set_thread_qos_user_interactive() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        // SAFETY: applies to the calling thread only; no pointers.
-        unsafe {
-            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0)
-                == 0
-        }
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        false
-    }
+    platform::set_thread_qos_user_interactive()
 }
 
 /// Put the calling thread in QoS class utility (macOS; the scan child runs at QoS utility, so a probe
@@ -1782,21 +1123,7 @@ pub fn set_thread_qos_user_interactive() -> bool {
 /// to the calling thread only: another thread, the caller's spawner included, keeps its class. `Err` carries the
 /// errno `pthread_set_qos_class_self_np` returned; on other targets it is always `Unsupported`.
 pub fn set_thread_qos_utility() -> std::io::Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        // SAFETY: applies to the calling thread only; no pointers. The call returns 0 or an errno value, read as such.
-        let rc =
-            unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::from_raw_os_error(rc))
-        }
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
+    platform::set_thread_qos_utility()
 }
 
 /// A thread's QoS class as `pthread_get_qos_class_np` reports it (`<sys/qos.h>`).
@@ -1838,30 +1165,7 @@ impl QosClass {
 /// [`set_thread_qos_user_interactive`] and [`set_thread_qos_user_initiated`] set. None when the call fails, and always
 /// on other targets.
 pub fn thread_qos_class() -> Option<QosClass> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let mut raw = std::mem::MaybeUninit::<u32>::uninit();
-        let mut rel: libc::c_int = 0;
-        // SAFETY: `raw` is a live, writable 4-byte local and `qos_class_t` is `repr(u32)`, so the call's one 4-byte
-        // write lands in it; it is read back as a plain `u32` (never as the Rust enum, so a value the enum does not
-        // name is no invalid discriminant). `rel` is a live local; nothing is retained.
-        let rc = unsafe {
-            libc::pthread_get_qos_class_np(
-                libc::pthread_self(),
-                raw.as_mut_ptr().cast::<libc::qos_class_t>(),
-                &mut rel,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        // SAFETY: the call returned 0, so it wrote the class into `raw`.
-        Some(QosClass::from_raw(unsafe { raw.assume_init() }))
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        None
-    }
+    platform::thread_qos_class()
 }
 
 /// Put the calling thread under the Mach time-constraint policy (period = the block, computation ≈ ½ period,
@@ -1873,41 +1177,7 @@ pub fn thread_qos_class() -> Option<QosClass> {
 /// the process that then runs that long without blocking gets `SIGXCPU`, which kills the whole process by default.
 /// Always false on Windows (its deadline, MMCSS, must be reverted: [`promote_current`]).
 pub fn set_time_constraint(period: Duration, computation: Duration, constraint: Duration) -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let t = |d: Duration| ns_to_ticks(d.as_nanos() as u64).min(u32::MAX as u64) as u32;
-        let mut p = libc::thread_time_constraint_policy {
-            period: t(period),
-            computation: t(computation),
-            constraint: t(constraint),
-            preemptible: 1,
-        };
-        // SAFETY: pthread_mach_thread_np returns this thread's port without a new reference; p is a live policy
-        // struct of the declared flavour and count.
-        let kr = unsafe {
-            libc::thread_policy_set(
-                libc::pthread_mach_thread_np(libc::pthread_self()),
-                libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
-                (&mut p as *mut libc::thread_time_constraint_policy).cast(),
-                libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
-            )
-        };
-        kr == 0
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Linux has no deadline policy to take these numbers: they are checked as the other systems check them
-        // (`--cfg mutant_linux_timing_unchecked` skips it), then SCHED_FIFO directly, else SCHED_RR through
-        // RealtimeKit; the period is served by the thread blocking on its device each period.
-        (cfg!(mutant_linux_timing_unchecked)
-            || role::linux::timing_valid(period, computation, constraint))
-            && role::linux::promote_realtime()
-    }
-    #[cfg(windows)]
-    {
-        let _ = (period, computation, constraint);
-        false
-    }
+    platform::set_time_constraint(period, computation, constraint)
 }
 
 /// A thread's scheduling class, named by intent. [`promote_current`] maps it to the OS's mechanism (Windows: a
@@ -1975,7 +1245,7 @@ pub struct RoleGrant {
     got: Granted,
     /// Undoes the grant on drop (Windows).
     #[cfg(windows)]
-    revert: win::Revert,
+    revert: platform::Revert,
     /// Neither `Send` nor `Sync`, on every OS.
     _thread_bound: std::marker::PhantomData<*const ()>,
 }
@@ -2036,14 +1306,7 @@ impl std::error::Error for RoleDenied {}
 /// Linux: SCHED_OTHER (the reset-on-fork flag stays set). Other systems: false, nothing changed (macOS's deadline
 /// threads belong to the HAL; on Windows, dropping the [`RoleGrant`] undoes it).
 pub fn demote_current() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        role::linux::demote()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+    platform::demote_current()
 }
 
 /// Put the calling thread in `class`. The macOS body is today's call for each class, with its numbers:
@@ -2051,88 +1314,7 @@ pub fn demote_current() -> bool {
 /// [`set_thread_qos_utility`]. The Windows body is `os/win.rs`'s (see [`ThreadClass`]); its `error` is a Win32 code. At
 /// thread start, never per block.
 pub fn promote_current(class: ThreadClass) -> Result<RoleGrant, RoleDenied> {
-    let denied = |error| RoleDenied { class, error };
-    #[cfg(unix)]
-    {
-        // `--cfg mutant_role_always_granted` (never in a normal build): every class reads as granted;
-        // the_role_api_reports_what_the_calls_report fails.
-        let granted = |ok: bool, got| {
-            if ok || cfg!(mutant_role_always_granted) {
-                Ok(RoleGrant {
-                    got,
-                    _thread_bound: std::marker::PhantomData,
-                })
-            } else {
-                Err(denied(None))
-            }
-        };
-        match class {
-            // Linux: invalid timing is refused as macOS refuses it (no error code); a refusal by the OS is `EPERM`.
-            #[cfg(target_os = "linux")]
-            ThreadClass::Realtime {
-                period,
-                computation,
-                constraint,
-            } => {
-                let valid = cfg!(mutant_linux_timing_unchecked)
-                    || role::linux::timing_valid(period, computation, constraint);
-                if !valid && !cfg!(mutant_role_always_granted) {
-                    return Err(denied(None));
-                }
-                match granted(valid && role::linux::promote_realtime(), Granted::Deadline) {
-                    Err(_) => Err(denied(Some(libc::EPERM))),
-                    ok => ok,
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            ThreadClass::Realtime {
-                period,
-                computation,
-                constraint,
-            } => granted(
-                set_time_constraint(period, computation, constraint),
-                Granted::Deadline,
-            ),
-            ThreadClass::Interactive => granted(
-                set_thread_qos_user_interactive(),
-                Granted::Class(QosClass::UserInteractive),
-            ),
-            ThreadClass::UserInitiated => granted(
-                set_thread_qos_user_initiated(),
-                Granted::Class(QosClass::UserInitiated),
-            ),
-            ThreadClass::Utility => match set_thread_qos_utility() {
-                Ok(()) => Ok(RoleGrant {
-                    got: Granted::Class(QosClass::Utility),
-                    _thread_bound: std::marker::PhantomData,
-                }),
-                Err(e) => Err(denied(e.raw_os_error())),
-            },
-        }
-    }
-    #[cfg(windows)]
-    {
-        match win::promote(class) {
-            Ok((got, revert)) => Ok(RoleGrant {
-                got,
-                revert,
-                _thread_bound: std::marker::PhantomData,
-            }),
-            // `--cfg mutant_role_always_granted` (never in a normal build): a refusal reads as granted;
-            // the_windows_role_api_grants_reverts_and_refuses fails.
-            Err(_) if cfg!(mutant_role_always_granted) => Ok(RoleGrant {
-                got: match class {
-                    ThreadClass::Realtime { .. } => Granted::Deadline,
-                    ThreadClass::Interactive => Granted::Class(QosClass::UserInteractive),
-                    ThreadClass::UserInitiated => Granted::Class(QosClass::UserInitiated),
-                    ThreadClass::Utility => Granted::Class(QosClass::Utility),
-                },
-                revert: win::Revert::nothing(),
-                _thread_bound: std::marker::PhantomData,
-            }),
-            Err(error) => Err(denied(error)),
-        }
-    }
+    platform::promote(class)
 }
 
 #[cfg(test)]
@@ -2217,263 +1399,5 @@ mod tests {
         prefault::<()>(&mut [(); 8], ());
         prefault_in_place::<()>(&mut [(); 8]);
         prefault_spare(&mut Vec::<u8>::new());
-    }
-
-    /// The scan child at QoS utility: the setter moves only the thread that calls it. A caller thread puts
-    /// itself in a known class (user-initiated), spawns a fresh thread that sets utility and reads it back, and then
-    /// reads its own class back unchanged. The fresh thread is first moved to user-initiated too, so the utility it
-    /// reads afterwards can only come from the setter, whatever class a new thread starts in.
-    /// The role API reports what today's calls report: on macOS each QoS class is granted and reads back, and a
-    /// time constraint whose computation exceeds its constraint is refused by the kernel and denied here.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    #[test]
-    fn the_role_api_reports_what_the_calls_report() {
-        std::thread::spawn(|| {
-            for (class, qos) in [
-                (ThreadClass::UserInitiated, QosClass::UserInitiated),
-                (ThreadClass::Interactive, QosClass::UserInteractive),
-                (ThreadClass::Utility, QosClass::Utility),
-            ] {
-                let g = promote_current(class).expect("granted");
-                assert_eq!(g.got(), Granted::Class(qos));
-                assert_eq!(thread_qos_class(), Some(qos));
-            }
-            let ms = Duration::from_millis;
-            let bad = ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(20),
-                constraint: ms(5),
-            };
-            assert_eq!(
-                promote_current(bad),
-                Err(RoleDenied {
-                    class: bad,
-                    error: None
-                })
-            );
-            let ok = promote_current(ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(5),
-                constraint: ms(10),
-            })
-            .expect("a sane time constraint");
-            assert_eq!(ok.got(), Granted::Deadline);
-        })
-        .join()
-        .unwrap();
-    }
-
-    /// Linux: the role API refuses the timing macOS refuses, before any scheduler call (no error code, as on macOS;
-    /// `--cfg mutant_linux_timing_unchecked` fails), and a valid request reports a grant or `EPERM`.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_linux_role_api_refuses_invalid_timing_and_reports_eperm() {
-        std::thread::spawn(|| {
-            let ms = Duration::from_millis;
-            for bad in [
-                ThreadClass::Realtime {
-                    period: ms(10),
-                    computation: ms(20),
-                    constraint: ms(5),
-                },
-                ThreadClass::Realtime {
-                    period: Duration::ZERO,
-                    computation: ms(5),
-                    constraint: ms(10),
-                },
-            ] {
-                assert_eq!(
-                    promote_current(bad),
-                    Err(RoleDenied {
-                        class: bad,
-                        error: None
-                    })
-                );
-            }
-            assert!(!set_time_constraint(ms(10), ms(20), ms(5)));
-            let ok = ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(5),
-                constraint: ms(10),
-            };
-            match promote_current(ok) {
-                Ok(g) => assert_eq!(g.got(), Granted::Deadline),
-                Err(e) => assert_eq!(
-                    e,
-                    RoleDenied {
-                        class: ok,
-                        error: Some(libc::EPERM)
-                    }
-                ),
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    /// Linux: a granted thread demoted is back in SCHED_OTHER, its reset-on-fork flag kept; demoting a normal thread is
-    /// a no-op that succeeds; another thread's policy is untouched. Where the grant is denied (no RLIMIT_RTPRIO and no
-    /// RealtimeKit) only the no-op half runs (`--cfg mutant_demote_noop` fails where it is granted).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_demoted_linux_thread_is_back_in_the_normal_class() {
-        // SAFETY: pid 0 is the calling thread; no arguments are written.
-        let policy = || unsafe { libc::sched_getscheduler(0) };
-        std::thread::spawn(move || {
-            assert!(demote_current(), "a normal thread demotes as a no-op");
-            assert_eq!(policy() & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
-            let ms = Duration::from_millis;
-            let rt = ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(5),
-                constraint: ms(10),
-            };
-            let Ok(g) = promote_current(rt) else {
-                eprintln!("the realtime grant is denied here: only the no-op half ran");
-                return;
-            };
-            g.keep_for_thread();
-            let granted = policy();
-            assert!(
-                matches!(
-                    granted & !libc::SCHED_RESET_ON_FORK,
-                    libc::SCHED_FIFO | libc::SCHED_RR
-                ),
-                "granted: {granted}"
-            );
-            let other = std::thread::spawn(policy).join().unwrap();
-            assert!(demote_current());
-            assert_eq!(policy(), libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK);
-            assert_eq!(
-                other & !libc::SCHED_RESET_ON_FORK,
-                libc::SCHED_OTHER,
-                "a new thread starts normal"
-            );
-        })
-        .join()
-        .unwrap();
-    }
-
-    /// Windows: each class is granted and changes the thread's priority, the drop puts it back, a deadline is
-    /// MMCSS (priority 18 while held, as measured) and never power-throttled while held (HighQoS; utility is EcoQoS),
-    /// the drop returns throttling to the system's choice, and a time constraint whose computation exceeds its
-    /// constraint is refused (`error: None`), as on macOS. Another thread's priority is untouched.
-    #[cfg(windows)]
-    #[test]
-    fn the_windows_role_api_grants_reverts_and_refuses() {
-        std::thread::spawn(|| {
-            let start = win::thread_priority().expect("priority");
-            assert_eq!(
-                win::thread_throttle(),
-                Some(win::Throttle::System),
-                "a new thread"
-            );
-            let other = std::thread::spawn(|| {
-                let p0 = win::thread_priority();
-                std::thread::sleep(Duration::from_millis(200));
-                (p0, win::thread_priority())
-            });
-            for (class, qos, prio) in [
-                (ThreadClass::UserInitiated, QosClass::UserInitiated, 0),
-                (ThreadClass::Interactive, QosClass::UserInteractive, 1),
-                (ThreadClass::Utility, QosClass::Utility, -1),
-            ] {
-                let g = promote_current(class).expect("granted");
-                assert_eq!(g.got(), Granted::Class(qos));
-                assert_eq!(win::thread_priority(), Some(prio), "{class:?}");
-                let throttle = if class == ThreadClass::Utility {
-                    win::Throttle::Eco
-                } else {
-                    win::Throttle::System
-                };
-                assert_eq!(win::thread_throttle(), Some(throttle), "{class:?}");
-                drop(g);
-                assert_eq!(win::thread_priority(), Some(start), "{class:?} reverted");
-                assert_eq!(
-                    win::thread_throttle(),
-                    Some(win::Throttle::System),
-                    "{class:?} reverted"
-                );
-            }
-            let ms = Duration::from_millis;
-            let bad = ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(20),
-                constraint: ms(5),
-            };
-            assert_eq!(
-                promote_current(bad).map(|g| g.got()),
-                Err(RoleDenied {
-                    class: bad,
-                    error: None
-                })
-            );
-            assert_eq!(win::thread_priority(), Some(start));
-            let ok = promote_current(ThreadClass::Realtime {
-                period: ms(10),
-                computation: ms(5),
-                constraint: ms(10),
-            })
-            .expect("a sane time constraint");
-            assert_eq!(ok.got(), Granted::Deadline);
-            let held = win::thread_priority();
-            assert!(
-                held.is_some_and(|p| p > start),
-                "MMCSS raises the thread: {held:?}"
-            );
-            assert_eq!(
-                win::thread_throttle(),
-                Some(win::Throttle::High),
-                "a deadline thread is never throttled"
-            );
-            drop(ok);
-            assert_eq!(win::thread_priority(), Some(start), "MMCSS reverted");
-            assert_eq!(
-                win::thread_throttle(),
-                Some(win::Throttle::System),
-                "HighQoS reverted"
-            );
-            let kept = promote_current(ThreadClass::Interactive).expect("granted");
-            kept.keep_for_thread();
-            assert_eq!(win::thread_priority(), Some(1), "a kept grant stays");
-            let (p0, p1) = other.join().unwrap();
-            assert_eq!(p0, p1, "another thread is untouched");
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    #[test]
-    fn qos_utility_moves_only_the_calling_thread() {
-        let caller = std::thread::spawn(|| {
-            assert!(set_thread_qos_user_initiated(), "the caller's known class");
-            assert_eq!(thread_qos_class(), Some(QosClass::UserInitiated));
-            let fresh = std::thread::spawn(|| {
-                let start = thread_qos_class();
-                assert!(set_thread_qos_user_initiated());
-                let before = thread_qos_class();
-                set_thread_qos_utility().expect("utility");
-                (start, before, thread_qos_class())
-            })
-            .join()
-            .unwrap();
-            (fresh, thread_qos_class())
-        })
-        .join()
-        .unwrap();
-        let ((start, before, after), caller_after) = caller;
-        assert!(start.is_some(), "the fresh thread's class reads back");
-        assert_eq!(before, Some(QosClass::UserInitiated));
-        assert_eq!(
-            after,
-            Some(QosClass::Utility),
-            "the fresh thread is at utility"
-        );
-        assert_eq!(
-            caller_after,
-            Some(QosClass::UserInitiated),
-            "the calling thread is untouched"
-        );
     }
 }

@@ -31,10 +31,14 @@
 //! `LockedRegion`'s contract: [`map`] returns a fresh committed private region of whole pages (zero-filled,
 //! page-aligned) that only [`unmap`] releases, and [`lock`] / [`unlock`] name ranges the caller owns.
 
-use super::{Granted, ProcessMemory, QosClass, ThreadClass};
+use super::{
+    Granted, ImageSegment, NofileLimit, NofileRaise, ProcessMemory, QosClass, RoleDenied,
+    RoleGrant, ThreadClass, VmRegionInfo,
+};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_WORKING_SET_QUOTA,
     GetLastError, HANDLE, INVALID_HANDLE_VALUE,
@@ -214,7 +218,7 @@ pub(super) fn map(len: usize) -> Result<NonNull<u8>, i32> {
 ///
 /// # Safety
 /// `p` is a region's base from [`map`], released once, and nothing borrowed from it outlives the call.
-pub(super) unsafe fn unmap(p: *mut u8) {
+pub(super) unsafe fn unmap(p: *mut u8, _len: usize) {
     // SAFETY: the caller's contract; `MEM_RELEASE` with size 0 releases the whole region `map` reserved.
     unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
 }
@@ -306,7 +310,7 @@ fn set_working_set(min: usize, max: usize) -> Result<(), i32> {
 }
 
 /// The soft limit, and the hard one (always unlimited).
-pub(super) fn memlock_limit() -> (u64, u64) {
+fn memlock_soft_and_hard() -> (u64, u64) {
     (MEMLOCK_SOFT.load(Ordering::SeqCst), u64::MAX)
 }
 
@@ -582,7 +586,7 @@ fn with_priority(priority: i32, eco: bool, got: Granted) -> Result<(Granted, Rev
 /// The calling thread's role for `class`: `Err` carries the Win32 code when the OS gave one. A deadline whose
 /// computation is zero or exceeds its constraint is refused here (`Err(None)`), as the Mach kernel refuses it; MMCSS
 /// takes no period, so the numbers are checked, never passed.
-pub(super) fn promote(class: ThreadClass) -> Result<(Granted, Revert), Option<i32>> {
+fn take_role(class: ThreadClass) -> Result<(Granted, Revert), Option<i32>> {
     match class {
         ThreadClass::Realtime {
             period: _,
@@ -657,6 +661,126 @@ pub fn set_error_mode() -> u32 {
     unsafe { GetErrorMode() }
 }
 
+/// [`super::set_memlock_soft_limit`].
+pub(super) fn set_memlock_soft_limit(bytes: u64) -> bool {
+    set_memlock_soft(bytes);
+    true
+}
+
+/// [`unlock`], which has no refusal to report.
+pub(super) fn unlock_checked(p: *const u8, len: usize) -> Result<(), i32> {
+    unlock(p, len);
+    Ok(())
+}
+
+/// [`super::nofile_limit`].
+pub(super) fn nofile_limit() -> Option<NofileLimit> {
+    None
+}
+
+/// [`super::memlock_limit`].
+pub(super) fn memlock_limit() -> Option<NofileLimit> {
+    let (soft, hard) = memlock_soft_and_hard();
+    Some(NofileLimit { soft, hard })
+}
+
+/// [`super::raise_nofile_soft_limit`].
+pub(super) fn raise_nofile_soft_limit(_ceiling: u64) -> Option<NofileRaise> {
+    None
+}
+
+/// [`super::raise_memlock_soft_limit`].
+pub(super) fn raise_memlock_soft_limit() -> Option<NofileRaise> {
+    let before = memlock_limit()?;
+    if before.hard > before.soft {
+        set_memlock_soft(before.hard);
+    }
+    Some(NofileRaise {
+        before,
+        after: memlock_limit()?,
+        target: before.hard,
+        refused: None,
+    })
+}
+
+/// [`super::memory_pressure_level`].
+pub(super) fn memory_pressure_level() -> Option<u32> {
+    None
+}
+
+/// [`super::user_wire_limits`].
+pub(super) fn user_wire_limits() -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+/// [`super::image_segments`].
+pub(super) fn image_segments() -> Vec<ImageSegment> {
+    Vec::new()
+}
+
+/// [`super::vm_region_info`].
+pub(super) fn vm_region_info(_addr: usize) -> Option<VmRegionInfo> {
+    None
+}
+
+/// [`super::set_thread_qos_user_initiated`].
+pub(super) fn set_thread_qos_user_initiated() -> bool {
+    false
+}
+
+/// [`super::set_thread_qos_user_interactive`].
+pub(super) fn set_thread_qos_user_interactive() -> bool {
+    false
+}
+
+/// [`super::set_thread_qos_utility`].
+pub(super) fn set_thread_qos_utility() -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// [`super::thread_qos_class`].
+pub(super) fn thread_qos_class() -> Option<QosClass> {
+    None
+}
+
+/// [`super::set_time_constraint`].
+pub(super) fn set_time_constraint(
+    _period: Duration,
+    _computation: Duration,
+    _constraint: Duration,
+) -> bool {
+    false
+}
+
+/// [`super::demote_current`].
+pub(super) fn demote_current() -> bool {
+    false
+}
+
+/// [`super::promote_current`].
+pub(super) fn promote(class: ThreadClass) -> Result<RoleGrant, RoleDenied> {
+    match take_role(class) {
+        Ok((got, revert)) => Ok(RoleGrant {
+            got,
+            revert,
+            _thread_bound: std::marker::PhantomData,
+        }),
+        // `--cfg mutant_role_always_granted` (never in a normal build): a refusal reads as granted;
+        // the_windows_role_api_grants_reverts_and_refuses fails.
+        Err(_) if cfg!(mutant_role_always_granted) => Ok(RoleGrant {
+            got: match class {
+                ThreadClass::Realtime { .. } => Granted::Deadline,
+                ThreadClass::Interactive => Granted::Class(QosClass::UserInteractive),
+                ThreadClass::UserInitiated => Granted::Class(QosClass::UserInitiated),
+                ThreadClass::Utility => Granted::Class(QosClass::Utility),
+            },
+            revert: Revert::nothing(),
+            _thread_bound: std::marker::PhantomData,
+        }),
+        Err(error) => Err(RoleDenied { class, error }),
+    }
+}
+
 #[cfg(test)]
 mod error_mode_tests {
     /// The floor's error mode is the three flags, set and read back. `--cfg mutant_error_mode_unset` must fail this.
@@ -667,5 +791,95 @@ mod error_mode_tests {
         };
         let want = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX;
         assert_eq!(super::set_error_mode() & want, want);
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    use crate::os::promote_current;
+
+    /// Windows: each class is granted and changes the thread's priority, the drop puts it back, a deadline is
+    /// MMCSS (priority 18 while held, as measured) and never power-throttled while held (HighQoS; utility is EcoQoS),
+    /// the drop returns throttling to the system's choice, and a time constraint whose computation exceeds its
+    /// constraint is refused (`error: None`), as on macOS. Another thread's priority is untouched.
+    #[test]
+    fn the_windows_role_api_grants_reverts_and_refuses() {
+        std::thread::spawn(|| {
+            let start = thread_priority().expect("priority");
+            assert_eq!(thread_throttle(), Some(Throttle::System), "a new thread");
+            let other = std::thread::spawn(|| {
+                let p0 = thread_priority();
+                std::thread::sleep(Duration::from_millis(200));
+                (p0, thread_priority())
+            });
+            for (class, qos, prio) in [
+                (ThreadClass::UserInitiated, QosClass::UserInitiated, 0),
+                (ThreadClass::Interactive, QosClass::UserInteractive, 1),
+                (ThreadClass::Utility, QosClass::Utility, -1),
+            ] {
+                let g = promote_current(class).expect("granted");
+                assert_eq!(g.got(), Granted::Class(qos));
+                assert_eq!(thread_priority(), Some(prio), "{class:?}");
+                let throttle = if class == ThreadClass::Utility {
+                    Throttle::Eco
+                } else {
+                    Throttle::System
+                };
+                assert_eq!(thread_throttle(), Some(throttle), "{class:?}");
+                drop(g);
+                assert_eq!(thread_priority(), Some(start), "{class:?} reverted");
+                assert_eq!(
+                    thread_throttle(),
+                    Some(Throttle::System),
+                    "{class:?} reverted"
+                );
+            }
+            let ms = Duration::from_millis;
+            let bad = ThreadClass::Realtime {
+                period: ms(10),
+                computation: ms(20),
+                constraint: ms(5),
+            };
+            assert_eq!(
+                promote_current(bad).map(|g| g.got()),
+                Err(RoleDenied {
+                    class: bad,
+                    error: None
+                })
+            );
+            assert_eq!(thread_priority(), Some(start));
+            let ok = promote_current(ThreadClass::Realtime {
+                period: ms(10),
+                computation: ms(5),
+                constraint: ms(10),
+            })
+            .expect("a sane time constraint");
+            assert_eq!(ok.got(), Granted::Deadline);
+            let held = thread_priority();
+            assert!(
+                held.is_some_and(|p| p > start),
+                "MMCSS raises the thread: {held:?}"
+            );
+            assert_eq!(
+                thread_throttle(),
+                Some(Throttle::High),
+                "a deadline thread is never throttled"
+            );
+            drop(ok);
+            assert_eq!(thread_priority(), Some(start), "MMCSS reverted");
+            assert_eq!(
+                thread_throttle(),
+                Some(Throttle::System),
+                "HighQoS reverted"
+            );
+            let kept = promote_current(ThreadClass::Interactive).expect("granted");
+            kept.keep_for_thread();
+            assert_eq!(thread_priority(), Some(1), "a kept grant stays");
+            let (p0, p1) = other.join().unwrap();
+            assert_eq!(p0, p1, "another thread is untouched");
+        })
+        .join()
+        .unwrap();
     }
 }
