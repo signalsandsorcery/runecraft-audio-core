@@ -23,6 +23,11 @@ impl MachReceive {
 }
 
 impl MachSend {
+    /// No Mach ports on this platform: always `0` (`MachSend` cannot be constructed here).
+    #[inline]
+    pub fn as_raw_port(&self) -> u32 {
+        0
+    }
     /// Unsupported here (no Mach ports): always `ErrorKind::Unsupported`.
     pub fn look_up(_: &str) -> io::Result<MachSend> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
