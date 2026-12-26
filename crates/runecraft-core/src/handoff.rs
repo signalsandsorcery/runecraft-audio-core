@@ -56,11 +56,36 @@ impl<T> UnsafeCell<T> {
 pub struct Parcel<H, P> {
     header: H,
     payload: UnsafeCell<Option<P>>,
+    /// Intrusive link used only by control when deferring frees to `MailboxShared::drop` (if `Publisher` drops while
+    /// `Taker` is still alive).
+    orphan_next: AtomicPtr<Parcel<H, P>>,
 }
 
 struct MailboxShared<H, P> {
     slot: AtomicPtr<Parcel<H, P>>,
     epoch: AtomicU64,
+    /// Parcels whose deallocation is deferred until both `Publisher` and `Taker` have been dropped.
+    /// Touched only by `Publisher::drop` (push) and `MailboxShared::drop` (drain); `Taker` never accesses it.
+    orphan_head: AtomicPtr<Parcel<H, P>>,
+}
+
+impl<H, P> Drop for MailboxShared<H, P> {
+    fn drop(&mut self) {
+        // Both Publisher and Taker are gone: exclusive access is guaranteed.
+        let p = self.slot.swap(ptr::null_mut(), Ordering::Relaxed);
+        if !p.is_null() {
+            // SAFETY: p came from Box::into_raw in publish and was never taken.
+            drop(unsafe { Box::from_raw(p) });
+        }
+        let mut node = self.orphan_head.swap(ptr::null_mut(), Ordering::Relaxed);
+        while !node.is_null() {
+            // SAFETY: every node in orphan_head came from Box::into_raw in publish, is owned exclusively here,
+            // and is freed exactly once.
+            let next = unsafe { (*node).orphan_next.load(Ordering::Relaxed) };
+            drop(unsafe { Box::from_raw(node) });
+            node = next;
+        }
+    }
 }
 
 /// Creates a mailbox whose drop list holds at most `drop_list_cap` retracted headers.
@@ -68,6 +93,7 @@ pub fn mailbox<H: Send + Sync, P: Send>(drop_list_cap: usize) -> (Publisher<H, P
     let shared = Arc::new(MailboxShared {
         slot: AtomicPtr::new(ptr::null_mut()),
         epoch: AtomicU64::new(0),
+        orphan_head: AtomicPtr::new(ptr::null_mut()),
     });
     let publisher = Publisher {
         shared: shared.clone(),
@@ -171,6 +197,7 @@ impl<H: Send + Sync + Clone, P: Send> Publisher<H, P> {
         let parcel = Box::new(Parcel {
             header,
             payload: UnsafeCell::new(Some(payload)),
+            orphan_next: AtomicPtr::new(ptr::null_mut()),
         });
         let p = Box::into_raw(parcel);
         self.shared.slot.store(p, Ordering::Release);
@@ -196,29 +223,75 @@ impl<H: Send + Sync + Clone, P: Send> Publisher<H, P> {
         self.drop_list.len()
     }
 
-    /// Frees every retracted header now. Only for control while it owns the callback context (there is no epoch to
-    /// wait for once the callback cannot run: the epoch drop list is emptied at reclaim). The caller proves that by
-    /// holding the [`ControlGuard`] of the context that holds this mailbox's [`Taker`].
+    /// Frees retracted headers proven unreachable.
+    ///
+    /// **Soundness (SAS-057):** an arbitrary `ControlGuard<T>` cannot prove that *this* mailbox's `Taker` has no
+    /// active `Peek` reference, because `T` is unconstrained. So when `Taker` may still be alive, this delegates to
+    /// [`reclaim`](Self::reclaim) and only frees headers whose epoch has passed. When `Taker` has already been
+    /// dropped (`Arc::strong_count == 1`), every retracted header is freed immediately.
     pub fn clear_drop_list<T>(&mut self, _proof: &ControlGuard<T>) {
-        for (_, p) in self.drop_list.drain(..) {
-            // SAFETY: as in reclaim; the callback cannot be in a cycle while control holds the owner word.
-            drop(unsafe { Box::from_raw(p.as_ptr()) });
+        if Arc::strong_count(&self.shared) == 1 {
+            for (_, p) in self.drop_list.drain(..) {
+                // SAFETY: p came from Box::into_raw in publish and Taker is gone (strong_count == 1).
+                drop(unsafe { Box::from_raw(p.as_ptr()) });
+            }
+        } else {
+            let _ = self.reclaim();
         }
     }
 }
 
 impl<H, P> Drop for Publisher<H, P> {
     fn drop(&mut self) {
-        // Publisher drop is control's teardown, after the callback context is gone (the context is freed only
-        // after AudioDeviceDestroyIOProcID); the slot is ours again.
+        // Soundness (SAS-057): if Taker is still alive, we MUST NOT free `slot` or un-reclaimed `drop_list` entries
+        // here, because Taker may hold a live `Peek` reference to them. Defer those frees to `MailboxShared::drop`,
+        // which runs only after both Publisher and Taker are gone.
         let p = self.shared.slot.swap(ptr::null_mut(), Ordering::AcqRel);
-        if !p.is_null() {
-            // SAFETY: p came from Box::into_raw and was never taken (the swap returned it).
-            drop(unsafe { Box::from_raw(p) });
+        if Arc::strong_count(&self.shared) == 1 {
+            if !p.is_null() {
+                // SAFETY: Taker is gone and the swap returned p uniquely.
+                drop(unsafe { Box::from_raw(p) });
+            }
+            for (_, p) in self.drop_list.drain(..) {
+                // SAFETY: Taker is gone; every pointer in drop_list came from Box::into_raw in publish.
+                drop(unsafe { Box::from_raw(p.as_ptr()) });
+            }
+            return;
         }
-        for (_, p) in self.drop_list.drain(..) {
-            // SAFETY: as in reclaim.
-            drop(unsafe { Box::from_raw(p.as_ptr()) });
+        // Taker is still alive: free only entries proven expired by the epoch, and push the rest onto orphan_head.
+        if !self.drop_list.is_empty() {
+            let now = self.shared.epoch.load(Ordering::Acquire);
+            self.drop_list.retain(|&(e0, dp)| {
+                if now > e0 {
+                    // SAFETY: dp came from Box::into_raw in publish; epoch rule proves no active Peek can read it.
+                    drop(unsafe { Box::from_raw(dp.as_ptr()) });
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let push_orphan = |ptr: *mut Parcel<H, P>| {
+            let mut head = self.shared.orphan_head.load(Ordering::Relaxed);
+            loop {
+                // SAFETY: ptr is uniquely owned by Publisher (not reachable for free elsewhere) until stored.
+                unsafe { (*ptr).orphan_next.store(head, Ordering::Relaxed) };
+                match self.shared.orphan_head.compare_exchange_weak(
+                    head,
+                    ptr,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => head = actual,
+                }
+            }
+        };
+        if !p.is_null() {
+            push_orphan(p);
+        }
+        for (_, dp) in self.drop_list.drain(..) {
+            push_orphan(dp.as_ptr());
         }
     }
 }
@@ -348,7 +421,9 @@ impl<H, P> Taken<H, P> {
 
     /// Splits the parcel (control side: this frees the allocation).
     pub fn into_parts(self) -> (H, P) {
-        let Parcel { header, payload } = *self.parcel;
+        let Parcel {
+            header, payload, ..
+        } = *self.parcel;
         // SAFETY: we own the cell; a won parcel's payload is Some.
         let payload = unsafe { payload.with_mut(|p| (*p).take().unwrap_unchecked()) };
         (header, payload)
@@ -361,6 +436,7 @@ impl<H, P> Taken<H, P> {
             parcel: Box::new(Parcel {
                 header,
                 payload: UnsafeCell::new(Some(payload)),
+                orphan_next: AtomicPtr::new(ptr::null_mut()),
             }),
         }
     }
@@ -851,5 +927,69 @@ impl<T> Drop for ControlGuard<T> {
             Ordering::Release
         };
         self.ex.owner.store(IDLE, order);
+    }
+}
+
+#[cfg(test)]
+mod sas057_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn dropping_publisher_while_taker_holds_peek_is_sound_and_frees_on_taker_drop() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Clone)]
+        struct Counted(u64);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        DROPS.store(0, Ordering::Relaxed);
+
+        let (mut publ, mut taker) = mailbox::<Counted, u64>(4);
+        publ.publish(Counted(42), 99);
+        let peek = taker.peek().expect("parcel present");
+        // Drop Publisher while Taker still holds an active Peek reference.
+        drop(publ);
+        assert_eq!(peek.header().0, 42);
+        assert_eq!(DROPS.load(Ordering::Relaxed), 0);
+        let _ = peek;
+        taker.end_cycle();
+        drop(taker);
+        assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn clear_drop_list_with_unrelated_guard_keeps_pinned_peek_alive() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Clone)]
+        struct Counted(u64);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        DROPS.store(0, Ordering::Relaxed);
+
+        let (mut publ, mut taker) = mailbox::<Counted, u64>(4);
+        let dummy = Exclusive::new_shared(());
+        let unrelated_guard = Exclusive::claim(&dummy).expect("dummy guard");
+
+        publ.publish(Counted(77), 123);
+        let peek = taker.peek().expect("parcel present");
+        let settled = publ.settle().expect("settle fits");
+        assert!(matches!(settled, Settled::Retracted(Counted(77), 123)));
+        // Calling clear_drop_list with an unrelated ControlGuard must NOT free the pinned header.
+        publ.clear_drop_list(&unrelated_guard);
+        assert_eq!(peek.header().0, 77);
+        // After the cycle ends, reclaim/clear_drop_list frees it cleanly.
+        let _ = peek;
+        taker.end_cycle();
+        assert_eq!(publ.reclaim(), 0);
+        drop(settled);
+        drop(taker);
+        drop(publ);
+        assert_eq!(DROPS.load(Ordering::Relaxed), 2);
     }
 }
