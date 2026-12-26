@@ -17,7 +17,7 @@ publish = true
 runecraft-contracts = { path = "crates/runecraft-contracts", version = "0.4.1" }
 runecraft-core = { path = "crates/runecraft-core", version = "0.4.1" }
 runecraft-rt = { path = "crates/runecraft-rt", version = "0.4.1" }
-runecraft-ipc = { path = "crates/runecraft-ipc", version = "0.4.2" }
+runecraft-ipc = { path = "crates/runecraft-ipc", version = "0.4.3" }
 runecraft-log = { path = "crates/runecraft-log", version = "0.4.1" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
