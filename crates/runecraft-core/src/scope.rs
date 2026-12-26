@@ -27,7 +27,13 @@ impl RealtimeScope {
 
 impl Drop for RealtimeScope {
     fn drop(&mut self) {
-        IN_REALTIME.with(|f| f.set(self.was));
+        // SAS-059: if we are unwinding after `leave_realtime_for_unwind()` cleared IN_REALTIME, do NOT restore
+        // IN_REALTIME = true in a nested scope's drop — doing so would abort GuardedAlloc on panic-payload drop.
+        let unwinding_out =
+            std::thread::panicking() && RT_UNWINDING.try_with(|f| f.get()).unwrap_or(false);
+        if !unwinding_out {
+            IN_REALTIME.with(|f| f.set(self.was));
+        }
         if !self.was {
             // The outermost scope ended: an unwind out of it (if any) has left the realtime code.
             let _ = RT_UNWINDING.try_with(|f| f.set(false));
@@ -76,4 +82,24 @@ pub fn leave_realtime_for_unwind() {
             let _ = RT_UNWINDING.try_with(|u| u.set(true));
         }
     });
+}
+
+#[cfg(test)]
+mod sas059_tests {
+    use super::*;
+
+    #[test]
+    fn nested_scope_unwind_after_leave_realtime_stays_non_realtime() {
+        let result = std::panic::catch_unwind(|| {
+            let _outer = RealtimeScope::enter();
+            let _inner = RealtimeScope::enter();
+            assert!(in_realtime());
+            leave_realtime_for_unwind();
+            assert!(!in_realtime());
+            panic!("simulated rt panic");
+        });
+        assert!(result.is_err());
+        assert!(!in_realtime());
+        assert!(!on_realtime_thread());
+    }
 }
