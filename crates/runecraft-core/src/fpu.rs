@@ -64,32 +64,62 @@ fn write_fpcr(v: u64) {
 }
 
 /// MXCSR.FTZ (x86_64 (Windows, Linux)): flush denormal results to zero (bit 15).
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 pub const MXCSR_FTZ: u64 = 1 << 15;
 /// MXCSR.DAZ (x86_64 (Windows, Linux)): denormal inputs read as zero (bit 6).
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 pub const MXCSR_DAZ: u64 = 1 << 6;
 /// MXCSR.RC (bits 14:13); 0 = round to nearest.
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 pub const MXCSR_RC: u64 = 0b11 << 13;
 
 /// The bits [`FzScope::enter`] sets, and the entry assert's `(mask, want)`: FPCR.FZ on arm64, MXCSR FTZ + DAZ on
 /// x86_64 (Windows, Linux) (unused where the scope is a no-op).
-#[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(not(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+)))]
 const ENTER: u64 = FZ;
-#[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(not(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+)))]
 const CHECK: (u64, u64) = (MASK, FZ);
 /// The entry assert's register name and expectation, as its message prints them.
-#[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(not(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+)))]
 const CHECK_TEXT: (&str, &str) = ("FPCR", "FZ set, RMode 0, AH and FIZ clear");
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 const ENTER: u64 = MXCSR_FTZ | MXCSR_DAZ;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 const CHECK_TEXT: (&str, &str) = ("MXCSR", "FTZ and DAZ set, RC round-to-nearest");
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 const CHECK: (u64, u64) = (MXCSR_FTZ | MXCSR_DAZ | MXCSR_RC, MXCSR_FTZ | MXCSR_DAZ);
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 #[inline(always)]
 fn read_fpcr() -> u64 {
     let mut v: u32 = 0;
@@ -98,7 +128,10 @@ fn read_fpcr() -> u64 {
     u64::from(v)
 }
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "x86_64"
+))]
 #[inline(always)]
 fn write_fpcr(v: u64) {
     let m = v as u32;
@@ -111,7 +144,10 @@ fn write_fpcr(v: u64) {
 
 #[cfg(not(any(
     target_arch = "aarch64",
-    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+    all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_arch = "x86_64"
+    )
 )))]
 #[inline(always)]
 fn read_fpcr() -> u64 {
@@ -120,7 +156,10 @@ fn read_fpcr() -> u64 {
 
 #[cfg(not(any(
     target_arch = "aarch64",
-    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+    all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_arch = "x86_64"
+    )
 )))]
 #[inline(always)]
 fn write_fpcr(_v: u64) {}
@@ -133,7 +172,10 @@ pub fn fpcr() -> u64 {
 /// Whether the FZ scope is real on this target (arm64, x86_64 (Windows, Linux)) or a no-op.
 pub const ACTIVE: bool = cfg!(any(
     target_arch = "aarch64",
-    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+    all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_arch = "x86_64"
+    )
 ));
 
 /// Sets FPCR.FZ until dropped, then restores the saved FPCR. Not `Send`: the restore must run on the entering thread.
@@ -262,13 +304,19 @@ mod tests {
     use super::*;
     #[cfg(any(
         target_arch = "aarch64",
-        all(any(windows, target_os = "linux"), target_arch = "x86_64")
+        all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            target_arch = "x86_64"
+        )
     ))]
     use std::hint::black_box;
 
     #[cfg(any(
         target_arch = "aarch64",
-        all(any(windows, target_os = "linux"), target_arch = "x86_64")
+        all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            target_arch = "x86_64"
+        )
     ))]
     #[inline(never)]
     fn half_min_positive() -> f32 {
@@ -277,7 +325,10 @@ mod tests {
 
     #[cfg(any(
         target_arch = "aarch64",
-        all(any(windows, target_os = "linux"), target_arch = "x86_64")
+        all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            target_arch = "x86_64"
+        )
     ))]
     #[inline(never)]
     fn subnormal_input_times_big() -> f32 {
@@ -387,7 +438,10 @@ mod tests {
     /// x86_64 (Windows, Linux): the scope sets FTZ and DAZ, flushes a subnormal result and a subnormal input, and the drop
     /// restores MXCSR exactly.
     #[test]
-    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_arch = "x86_64"
+    ))]
     fn mxcsr_ftz_daz_flush_and_drop_restores_mxcsr() {
         let before = fpcr();
         assert_eq!(
@@ -421,7 +475,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_arch = "x86_64"
+    ))]
     fn mxcsr_nested_scopes_restore_in_order_and_a_fresh_thread_starts_clean() {
         let before = fpcr();
         let r = with_fz(|| {
@@ -464,7 +521,10 @@ mod tests {
     #[test]
     #[cfg(not(any(
         target_arch = "aarch64",
-        all(any(windows, target_os = "linux"), target_arch = "x86_64")
+        all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            target_arch = "x86_64"
+        )
     )))]
     fn the_scope_is_a_no_op_off_arm64() {
         let s = FzScope::enter();

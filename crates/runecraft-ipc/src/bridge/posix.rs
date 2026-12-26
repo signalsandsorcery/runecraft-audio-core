@@ -63,6 +63,57 @@ impl Mapping {
     fn create_fd(len: usize) -> io::Result<(Mapping, OwnedFd)> {
         let len = len.max(1).div_ceil(PAGE) * PAGE;
         let pid = std::process::id();
+        let (fd, sealed_memfd) = Self::create_backing_fd(pid)?;
+        set_cloexec(fd.as_fd());
+        // SAFETY: fd is the open object just created; the size is positive.
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAS-058: on Linux memfd, seal size and seals before handing the fd to any child process so a buggy or
+        // malicious child cannot call ftruncate(fd, 0) and kill the host's RT audio thread with SIGBUS.
+        #[cfg(target_os = "linux")]
+        if sealed_memfd {
+            let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+            // SAFETY: fd is a freshly created memfd opened with MFD_ALLOW_SEALING.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let _ = sealed_memfd;
+        let ptr = map_fd(fd.as_fd(), len)?;
+        // No page faults on the realtime path: the callback writes these pages; touch each one here, on the creating thread, so its
+        // first store does not fault on the audio thread.
+        // SAFETY: a fresh, zero-filled RW mapping of `len` bytes that only this call can reach yet (the descriptor has
+        // not left it), so a zero byte stored anywhere in it changes nothing.
+        unsafe { runecraft_rt::os::prefault_raw(ptr.as_ptr(), len) };
+        Ok((
+            Mapping {
+                ptr,
+                len,
+                wired: std::sync::Mutex::new(None),
+            },
+            fd,
+        ))
+    }
+
+    fn create_backing_fd(pid: u32) -> io::Result<(OwnedFd, bool)> {
+        #[cfg(target_os = "linux")]
+        {
+            let n = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+            let name = std::ffi::CString::new(format!("rc-cb-{pid}-{n}")).expect("no NUL");
+            // SAFETY: name is NUL-terminated and live; flags are standard memfd_create flags.
+            let raw = unsafe {
+                libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+            };
+            if raw >= 0 {
+                // SAFETY: memfd_create returned a fresh descriptor nothing else owns.
+                return Ok((unsafe { OwnedFd::from_raw_fd(raw) }, true));
+            }
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOSYS) {
+                return Err(e);
+            }
+        }
         let mut tries = 0;
         let fd = loop {
             let n = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
@@ -84,25 +135,7 @@ impl Mapping {
             unsafe { libc::shm_unlink(name.as_ptr()) };
             break fd;
         };
-        set_cloexec(fd.as_fd());
-        // SAFETY: fd is the open object just created; the size is positive.
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let ptr = map_fd(fd.as_fd(), len)?;
-        // No page faults on the realtime path: the callback writes these pages; touch each one here, on the creating thread, so its
-        // first store does not fault on the audio thread.
-        // SAFETY: a fresh, zero-filled RW mapping of `len` bytes that only this call can reach yet (the descriptor has
-        // not left it), so a zero byte stored anywhere in it changes nothing.
-        unsafe { runecraft_rt::os::prefault_raw(ptr.as_ptr(), len) };
-        Ok((
-            Mapping {
-                ptr,
-                len,
-                wired: std::sync::Mutex::new(None),
-            },
-            fd,
-        ))
+        Ok((fd, false))
     }
 
     /// The child side by descriptor (the unix body of [`Mapping::from_transferable`], public as
@@ -376,6 +409,16 @@ fn wait_word(word: &AtomicU64, seen: u64, deadline: Option<std::time::Instant>) 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_memfd_is_sealed_against_ftruncate_sigbus() {
+        let (mapping, fd) = Mapping::create_fd(4096).expect("create sealed memfd mapping");
+        assert!(mapping.len >= 4096);
+        let rc = unsafe { libc::ftruncate(fd.as_raw_fd(), 0) };
+        assert_eq!(rc, -1, "sealed memfd must reject ftruncate");
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+    }
 
     #[test]
     fn a_region_is_unlinked_page_rounded_and_shared_through_its_descriptor() {
