@@ -262,6 +262,16 @@ impl MachSend {
         Ok(())
     }
 
+    /// Borrows the underlying Mach send-right port name (`mach_port_t`) without transferring ownership.
+    ///
+    /// The `MachSend` remains responsible for deallocating the send right on drop; callers passing this
+    /// name to OS APIs that borrow a send right (such as `os_workgroup_create_with_port`) must not
+    /// deallocate it separately.
+    #[inline]
+    pub fn as_raw_port(&self) -> u32 {
+        self.name
+    }
+
     /// The raw name (for `os::spawn_stdio_only`'s registration only).
     pub(crate) fn raw(&self) -> u32 {
         self.name
@@ -360,5 +370,12 @@ mod tests {
             io::ErrorKind::TimedOut,
             "nothing left"
         );
+    }
+
+    #[test]
+    fn as_raw_port_returns_nonzero_name() {
+        let rx = MachReceive::new().unwrap();
+        let tx = rx.make_send().unwrap();
+        assert_ne!(tx.as_raw_port(), 0);
     }
 }

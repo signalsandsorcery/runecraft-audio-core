@@ -260,6 +260,7 @@ pub fn runecraft_ipc::bridge::MachReceive::check_in(service: &str) -> core::io::
 pub fn runecraft_ipc::bridge::MachReceive::make_send(&self) -> core::io::error::Result<runecraft_ipc::bridge::MachSend>
 pub fn runecraft_ipc::bridge::MachReceive::new() -> core::io::error::Result<runecraft_ipc::bridge::MachReceive>
 pub fn runecraft_ipc::bridge::MachReceive::recv(&self, timeout_ms: u32) -> core::io::error::Result<runecraft_ipc::bridge::MachMessage>
+pub fn runecraft_ipc::bridge::MachSend::as_raw_port(&self) -> u32
 pub fn runecraft_ipc::bridge::MachSend::look_up(service: &str) -> core::io::error::Result<runecraft_ipc::bridge::MachSend>
 pub fn runecraft_ipc::bridge::MachSend::send(&self, token: u64, carry: core::option::Option<&runecraft_ipc::bridge::MachSend>, timeout_ms: u32) -> core::io::error::Result<()>
 pub fn runecraft_ipc::bridge::MachSend::send_making(&self, token: u64, port: &runecraft_ipc::bridge::MachReceive, timeout_ms: u32) -> core::io::error::Result<()>
