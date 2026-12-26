@@ -3,7 +3,7 @@
 //! DSP meter computation belongs in `Cantrips`; this module transports computed
 //! [`MeterSnapshot`]s from the realtime audio thread to a UI/control reader.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// A single audio-block meter snapshot produced by `Cantrips` and transported by `Runecraft`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +41,8 @@ pub struct MeterSnapshotRing {
     capacity: usize,
     write_pos: AtomicUsize,
     read_pos: AtomicUsize,
+    writer_busy: AtomicBool,
+    reader_busy: AtomicBool,
     dropped: AtomicU64,
 }
 
@@ -54,16 +56,28 @@ impl MeterSnapshotRing {
             capacity: cap,
             write_pos: AtomicUsize::new(0),
             read_pos: AtomicUsize::new(0),
+            writer_busy: AtomicBool::new(false),
+            reader_busy: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
         }
     }
 
-    /// Pushes `snapshot` from the audio thread. Returns `false` if the ring is full.
+    /// Pushes `snapshot` from the audio thread. Returns `false` if the ring is full
+    /// or if another producer is concurrently pushing (never blocks or tears a slot).
     pub fn push(&self, snapshot: MeterSnapshot) -> bool {
+        if self
+            .writer_busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         let r = self.read_pos.load(Ordering::Acquire);
         let w = self.write_pos.load(Ordering::Relaxed);
         let next = (w + 1) % self.capacity;
         if next == r {
+            self.writer_busy.store(false, Ordering::Release);
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         }
@@ -74,14 +88,24 @@ impl MeterSnapshotRing {
         slot.rms_bits
             .store(snapshot.rms.to_bits(), Ordering::Relaxed);
         self.write_pos.store(next, Ordering::Release);
+        self.writer_busy.store(false, Ordering::Release);
         true
     }
 
     /// Pops the oldest unread [`MeterSnapshot`] from the control/UI thread.
+    /// Returns `None` if empty or if another consumer is concurrently popping.
     pub fn pop(&self) -> Option<MeterSnapshot> {
+        if self
+            .reader_busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return None;
+        }
         let w = self.write_pos.load(Ordering::Acquire);
         let r = self.read_pos.load(Ordering::Relaxed);
         if r == w {
+            self.reader_busy.store(false, Ordering::Release);
             return None;
         }
         let slot = &self.slots[r];
@@ -92,6 +116,7 @@ impl MeterSnapshotRing {
         };
         let next = (r + 1) % self.capacity;
         self.read_pos.store(next, Ordering::Release);
+        self.reader_busy.store(false, Ordering::Release);
         Some(snap)
     }
 
@@ -183,5 +208,28 @@ mod tests {
         }
         producer.join().unwrap();
         assert_eq!(read_count + ring.dropped(), 10_000);
+    }
+
+    #[test]
+    fn meter_snapshot_ring_guards_concurrent_writer_and_reader() {
+        let ring = MeterSnapshotRing::new(4);
+        ring.writer_busy.store(true, Ordering::Release);
+        assert!(!ring.push(MeterSnapshot {
+            frame: 1,
+            peak: 0.5,
+            rms: 0.25,
+        }));
+        assert_eq!(ring.dropped(), 1);
+        ring.writer_busy.store(false, Ordering::Release);
+
+        assert!(ring.push(MeterSnapshot {
+            frame: 2,
+            peak: 0.8,
+            rms: 0.4,
+        }));
+        ring.reader_busy.store(true, Ordering::Release);
+        assert!(ring.pop().is_none());
+        ring.reader_busy.store(false, Ordering::Release);
+        assert_eq!(ring.pop().unwrap().frame, 2);
     }
 }
