@@ -3,9 +3,11 @@
 //!
 //! SAFETY contract: the parent module's.
 
+#[cfg(test)]
+use super::PAGE;
 use super::{
-    Doorbell, DoorbellKind, FAN_SLOTS, FanOutEndpoint, HubSet, Mapping, PAGE, TooManyWaiters,
-    WakeError, Waker, hub_set_groups, sync, sys,
+    Doorbell, DoorbellKind, FAN_SLOTS, FanOutEndpoint, HubSet, Mapping, TooManyWaiters, WakeError,
+    Waker, hub_set_groups, sync, sys,
 };
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -61,7 +63,7 @@ impl Mapping {
 
     /// [`Mapping::create`]'s unix body: the mapping and its raw descriptor.
     fn create_fd(len: usize) -> io::Result<(Mapping, OwnedFd)> {
-        let len = len.max(1).div_ceil(PAGE) * PAGE;
+        let len = super::mapping_len(len);
         let pid = std::process::id();
         let (fd, sealed_memfd) = Self::create_backing_fd(pid)?;
         set_cloexec(fd.as_fd());
@@ -423,7 +425,8 @@ mod tests {
     #[test]
     fn a_region_is_unlinked_page_rounded_and_shared_through_its_descriptor() {
         let (m, fd) = Mapping::create(67_456).unwrap();
-        assert_eq!(m.len(), 80 * 1024);
+        let gran = runecraft_rt::os::page_size().max(PAGE);
+        assert_eq!(m.len(), 67_456usize.div_ceil(gran) * gran);
         let peer = Mapping::from_fd_unix(fd.as_fd(), m.len()).unwrap();
         m.u64(128).store(7, Ordering::Release);
         assert_eq!(peer.u64(128).load(Ordering::Acquire), 7);
@@ -442,7 +445,7 @@ mod tests {
             t.as_fd().try_clone_to_owned().unwrap(),
             crate::channel::Access::ReadWrite,
         );
-        let e = Mapping::from_transferable(dup, 2 * PAGE).unwrap_err();
+        let e = Mapping::from_transferable(dup, m.len() + PAGE).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
         let peer = Mapping::from_transferable(t, PAGE).unwrap();
         m.u64(64).store(9, Ordering::Release);

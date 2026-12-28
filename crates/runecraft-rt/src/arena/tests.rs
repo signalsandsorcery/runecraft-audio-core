@@ -639,6 +639,78 @@ fn the_host_owner_is_wired_and_counted_and_survives_the_orphan_ring() {
 }
 
 #[test]
+fn orphan_ring_wraps_across_isize_max_and_usize_max_without_panicking() {
+    for start in [
+        (isize::MAX as usize) - 4,
+        usize::MAX - (ORPHAN_SLOTS + 8),
+        usize::MAX - 4,
+    ] {
+        let ring = OrphanRing::new();
+        ring.head.0.store(start, Ordering::Relaxed);
+        ring.tail.0.store(start, Ordering::Relaxed);
+        let mask = ORPHAN_SLOTS - 1;
+        for step in 0..ORPHAN_SLOTS {
+            let pos = start.wrapping_add(step);
+            ring.slots[pos & mask].seq.store(pos, Ordering::Relaxed);
+        }
+        assert_eq!(ring.pending(), 0);
+
+        for i in 0..ORPHAN_SLOTS {
+            let ptr = NonNull::new(((i + 1) * 16) as *mut u8).unwrap();
+            assert!(ring.push(Block {
+                ptr,
+                loc: Loc::Small {
+                    chunk: i as u32,
+                    shift: 4,
+                },
+                owner: Owner::Control,
+            }));
+        }
+        assert_eq!(ring.pending(), ORPHAN_SLOTS as u64);
+        let overflow_ptr = NonNull::new(0x1000 as *mut u8).unwrap();
+        assert!(
+            !ring.push(Block {
+                ptr: overflow_ptr,
+                loc: Loc::Small { chunk: 0, shift: 4 },
+                owner: Owner::Control,
+            }),
+            "full ring rejects push across wraparound at {start:#x}"
+        );
+
+        for i in 0..ORPHAN_SLOTS {
+            let b = ring.pop().expect("popped across wraparound");
+            assert_eq!(b.ptr.as_ptr() as usize, (i + 1) * 16);
+            assert_eq!(
+                b.loc,
+                Loc::Small {
+                    chunk: i as u32,
+                    shift: 4
+                }
+            );
+        }
+        assert!(ring.pop().is_none());
+        assert_eq!(ring.pending(), 0);
+
+        // One more lap after draining proves slot sequences were advanced cleanly.
+        for i in 0..16 {
+            let ptr = NonNull::new(((i + 1) * 32) as *mut u8).unwrap();
+            assert!(ring.push(Block {
+                ptr,
+                loc: Loc::Large { slot: i as u32 },
+                owner: Owner::Host,
+            }));
+        }
+        assert_eq!(ring.pending(), 16);
+        for i in 0..16 {
+            let b = ring.pop().expect("second lap pop");
+            assert_eq!(b.loc, Loc::Large { slot: i as u32 });
+            assert_eq!(b.owner, Owner::Host);
+        }
+        assert_eq!(ring.pending(), 0);
+    }
+}
+
+#[test]
 fn the_process_arena_is_one_static() {
     let b = ArenaBox::new(Owner::Log, 5u32);
     assert_eq!(b.owner(), Some(Owner::Log));

@@ -281,6 +281,11 @@ pub fn rebase_unused(p: &mut StreamProducer, c: &mut StreamConsumer, first: u64)
     (c.tag, c.read) = (0, first);
 }
 
+#[cfg(target_pointer_width = "64")]
+const MAX_STREAM_FRAMES: usize = 1usize << 47;
+#[cfg(not(target_pointer_width = "64"))]
+const MAX_STREAM_FRAMES: usize = usize::MAX / 8;
+
 /// A ring whose epoch 0 begins at stream frame `first`: the consumer reads from `first` and the
 /// producer's first run starts there. A plan-addressed ring (a placed clip's) is made with its prime plan position;
 /// [`stream_ring`] is `first = 0`.
@@ -290,7 +295,7 @@ pub fn stream_ring_at(
     first: u64,
 ) -> Result<(StreamProducer, StreamConsumer, Arc<StreamRing>), crate::os::MapError> {
     let first = first.min(NO_FRAME - 1);
-    let frames = frames.clamp(1, 1 << 47);
+    let frames = frames.clamp(1, MAX_STREAM_FRAMES);
     let channels = channels.max(1);
     let slots = frames.checked_mul(channels).ok_or(crate::os::MapError {
         bytes: usize::MAX,

@@ -589,7 +589,10 @@ impl<T> Wired<T> {
     pub fn from_fn(len: usize, wire: bool, mut f: impl FnMut(usize) -> T) -> Wired<T> {
         let size = std::mem::size_of::<T>();
         assert!(size > 0, "Wired holds no zero-sized type");
-        assert!(std::mem::align_of::<T>() <= 4096, "page alignment covers T");
+        assert!(
+            std::mem::align_of::<T>() <= page_size(),
+            "page alignment covers T"
+        );
         let bytes = len.checked_mul(size).expect("Wired size overflows");
         let region = LockedRegion::map(bytes).unwrap_or_else(|e| {
             // Out of address space: a `Box`'s abort, with the mapping's size and errno said first.
@@ -1399,5 +1402,20 @@ mod tests {
         prefault::<()>(&mut [(); 8], ());
         prefault_in_place::<()>(&mut [(); 8]);
         prefault_spare(&mut Vec::<u8>::new());
+    }
+
+    #[test]
+    fn wired_accepts_alignments_up_to_the_system_page_size() {
+        #[repr(align(4096))]
+        struct Page4k(u64);
+        let w4 = Wired::from_fn(2, false, |i| Page4k(i as u64 + 1));
+        assert_eq!((w4[0].0, w4[1].0), (1, 2));
+
+        #[repr(align(16384))]
+        struct Page16k(u64);
+        if page_size() >= 16384 {
+            let w16 = Wired::from_fn(2, false, |i| Page16k(i as u64 + 10));
+            assert_eq!((w16[0].0, w16[1].0), (10, 11));
+        }
     }
 }

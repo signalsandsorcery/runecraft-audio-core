@@ -115,8 +115,11 @@ pub(crate) fn memory_pressure_level() -> Option<u32> {
     Some(psi_level(some, full))
 }
 
-/// The largest stack the bounds check accepts (1 TiB): a size above it is not a thread stack.
-pub(crate) const STACK_MAX: usize = 1 << 40;
+/// The largest stack the bounds check accepts (1 TiB on 64-bit, 512 MiB - 1 on 32-bit): a size above it is not a thread stack.
+#[cfg(target_pointer_width = "64")]
+pub(crate) const STACK_MAX: usize = 1usize << 40;
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) const STACK_MAX: usize = usize::MAX / 8;
 
 /// The bounds `pthread_attr_getstack` gave (its lowest address and size) as `(top, size)`, checked: a zero address or
 /// size, a size over [`STACK_MAX`], or a top past the address space is no answer.

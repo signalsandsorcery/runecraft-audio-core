@@ -43,8 +43,10 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
 };
 
+#[cfg(test)]
+use super::PAGE;
 use super::{
-    DoorbellKind, FAN_SLOTS, FanOutEndpoint, Mapping, PAGE, TooManyWaiters, WakeError, Waker, sync,
+    DoorbellKind, FAN_SLOTS, FanOutEndpoint, Mapping, TooManyWaiters, WakeError, Waker, sync,
 };
 use crate::channel::windows::Kind;
 use crate::channel::{Access, Transferable};
@@ -70,7 +72,7 @@ impl Mapping {
     /// travels to the child: the section, given read-write (the channel duplicates it into the child with exactly
     /// `FILE_MAP_READ | FILE_MAP_WRITE`).
     pub fn create(len: usize) -> io::Result<(Mapping, Transferable)> {
-        let len = len.max(1).div_ceil(PAGE) * PAGE;
+        let len = super::mapping_len(len);
         // SAFETY: a page-file-backed section of `len` bytes with no name (nothing outside this process can open it)
         // and the default security; owned at once.
         let section = own(unsafe {

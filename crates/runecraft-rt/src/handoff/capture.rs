@@ -219,6 +219,11 @@ unsafe impl Send for CaptureShared {}
 // SAFETY: as above: `&CaptureShared` alone (control's handle) touches only atomics.
 unsafe impl Sync for CaptureShared {}
 
+#[cfg(target_pointer_width = "64")]
+const MAX_CAPTURE_FRAMES: usize = 1usize << 40;
+#[cfg(not(target_pointer_width = "64"))]
+const MAX_CAPTURE_FRAMES: usize = usize::MAX / 8;
+
 /// A capture ring of `frames` frames × `channels` interleaved channels (both at least 1), zero-filled and wired if
 /// `mlock` allows (else usable unwired: [`CaptureShared::is_wired`]), and a stamp ring of `stamps` entries (rounded up
 /// to a power of two). Control calls it when the input device opens, before `AudioDeviceStart`, never the IOProc.
@@ -227,7 +232,7 @@ pub fn capture_rings(
     channels: usize,
     stamps: usize,
 ) -> Result<(CaptureProducer, CaptureConsumer, Arc<CaptureShared>), crate::os::MapError> {
-    let frames = frames.clamp(1, 1 << 40);
+    let frames = frames.clamp(1, MAX_CAPTURE_FRAMES);
     let channels = channels.clamp(1, 64);
     let slots = frames.checked_mul(channels).ok_or(crate::os::MapError {
         bytes: usize::MAX,

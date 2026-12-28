@@ -126,13 +126,14 @@ pub(super) fn set_memlock_soft_limit(bytes: u64) -> bool {
     }
 }
 
-/// `rlim_t` is a `u64` on the host application's targets (macOS, 64-bit Linux); `RLIM_INFINITY` (macOS: `2^63 - 1`) reads as
-/// `u64::MAX`.
+/// `rlim_t` is `u64` on 64-bit targets and `u32` on 32-bit targets without 64-bit file offsets; `RLIM_INFINITY`
+/// (macOS: `2^63 - 1`) reads as `u64::MAX`.
+#[allow(clippy::unnecessary_cast)]
 fn rlim_u64(v: libc::rlim_t) -> u64 {
     if v == libc::RLIM_INFINITY {
         u64::MAX
     } else {
-        v
+        v as u64
     }
 }
 

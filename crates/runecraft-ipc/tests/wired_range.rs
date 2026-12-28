@@ -104,9 +104,10 @@ fn memory_wired_in_place_is_counted_read_back_and_unwired_on_drop() {
     drop(region);
 
     // A shm mapping (the bridge's Region / ChildPage view): idempotent, counted, unwired before the unmap.
-    // The mapping rounds its length up to `bridge::PAGE`, which need not be the platform's page (4 KiB on Linux).
+    // The mapping rounds its length up to `page.max(bridge::PAGE)` (16 KiB on 4K/16K, 64 KiB on 64K kernels).
     let (m, _fd) = runecraft_ipc::bridge::Mapping::create(5 * page).unwrap();
-    let len = (5 * page).div_ceil(runecraft_ipc::bridge::PAGE) * runecraft_ipc::bridge::PAGE;
+    let gran = page.max(runecraft_ipc::bridge::PAGE);
+    let len = (5 * page).div_ceil(gran) * gran;
     assert_eq!(m.wired_bytes(), 0);
     assert_eq!(m.wire().unwrap(), len);
     assert_eq!(m.wire().unwrap(), len, "idempotent");

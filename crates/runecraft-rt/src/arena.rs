@@ -281,11 +281,11 @@ impl OrphanRing {
         let slot = loop {
             let slot = &self.slots[pos & mask];
             let seq = slot.seq.load(Ordering::Acquire);
-            let dif = seq as isize - pos as isize;
+            let dif = seq.wrapping_sub(pos) as isize;
             if dif == 0 {
                 match self.tail.0.compare_exchange_weak(
                     pos,
-                    pos + 1,
+                    pos.wrapping_add(1),
                     Ordering::Relaxed,
                     Ordering::Relaxed,
                 ) {
@@ -310,7 +310,7 @@ impl OrphanRing {
             Ordering::Relaxed,
         );
         slot.size.store(size, Ordering::Relaxed);
-        slot.seq.store(pos + 1, Ordering::Release);
+        slot.seq.store(pos.wrapping_add(1), Ordering::Release);
         true
     }
 
@@ -321,11 +321,12 @@ impl OrphanRing {
         let slot = loop {
             let slot = &self.slots[pos & mask];
             let seq = slot.seq.load(Ordering::Acquire);
-            let dif = seq as isize - (pos + 1) as isize;
+            let next = pos.wrapping_add(1);
+            let dif = seq.wrapping_sub(next) as isize;
             if dif == 0 {
                 match self.head.0.compare_exchange_weak(
                     pos,
-                    pos + 1,
+                    next,
                     Ordering::Relaxed,
                     Ordering::Relaxed,
                 ) {
@@ -341,7 +342,8 @@ impl OrphanRing {
         let ptr = slot.ptr.load(Ordering::Relaxed);
         let meta = slot.meta.load(Ordering::Relaxed);
         let size = slot.size.load(Ordering::Relaxed) as usize;
-        slot.seq.store(pos + mask + 1, Ordering::Release);
+        slot.seq
+            .store(pos.wrapping_add(ORPHAN_SLOTS), Ordering::Release);
         let owner = Owner::from_bits(meta >> 2);
         let shift = ((meta >> 8) & 0xff) as u8;
         let index = (meta >> 32) as u32;
@@ -364,7 +366,7 @@ impl OrphanRing {
     fn pending(&self) -> u64 {
         let t = self.tail.0.load(Ordering::Acquire);
         let h = self.head.0.load(Ordering::Acquire);
-        t.saturating_sub(h) as u64
+        (t.wrapping_sub(h) as isize).max(0) as u64
     }
 }
 

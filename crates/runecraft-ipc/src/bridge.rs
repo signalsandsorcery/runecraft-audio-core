@@ -71,8 +71,24 @@ pub mod unix;
 // Mappings
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The page the bridge rounds regions to (16 KiB, the arm64 page).
+/// The minimum page granule the bridge rounds regions to (16 KiB, the arm64 page). On kernels with a larger VM page
+/// (e.g. 64 KiB page arm64 Linux), [`Mapping::create`] rounds up to `runecraft_rt::os::page_size().max(PAGE)`.
 pub const PAGE: usize = 16 * 1024;
+
+/// Round `len` up to at least [`PAGE`] and a whole number of `os_page`-sized VM pages, so [`Mapping::wire`] never
+/// `mlock`s past the VMA on 64 KiB page kernels.
+#[inline]
+pub(crate) fn mapping_len_for_page(len: usize, os_page: usize) -> usize {
+    let page = os_page.max(1);
+    let gran = PAGE.max(page).div_ceil(page) * page;
+    len.max(1).div_ceil(gran) * gran
+}
+
+/// [`mapping_len_for_page`] for this system's VM page size.
+#[inline]
+pub(crate) fn mapping_len(len: usize) -> usize {
+    mapping_len_for_page(len, runecraft_rt::os::page_size())
+}
 
 /// A shared mapping of an unlinked shm object (a chain region or the child page).
 pub struct Mapping {
@@ -454,5 +470,27 @@ mod tests {
     fn an_offset_outside_the_geometry_panics() {
         let (m, _fd) = Mapping::create(PAGE).unwrap();
         let _ = m.u64(PAGE - 4);
+    }
+
+    #[test]
+    fn mapping_length_honours_64_kib_os_pages_and_wires_cleanly() {
+        // 4 KiB and 16 KiB OS pages keep the 16 KiB bridge granule.
+        assert_eq!(mapping_len_for_page(1, 4096), PAGE);
+        assert_eq!(mapping_len_for_page(67_456, 4096), 80 * 1024);
+        assert_eq!(mapping_len_for_page(1, 16 * 1024), PAGE);
+        assert_eq!(mapping_len_for_page(67_456, 16 * 1024), 80 * 1024);
+        // 64 KiB OS pages (ARM64 64K Linux kernels) round up to 64 KiB multiples so `wire()` never mlocks past the VMA.
+        assert_eq!(mapping_len_for_page(0, 64 * 1024), 64 * 1024);
+        assert_eq!(mapping_len_for_page(1, 64 * 1024), 64 * 1024);
+        assert_eq!(mapping_len_for_page(PAGE, 64 * 1024), 64 * 1024);
+        assert_eq!(mapping_len_for_page(67_456, 64 * 1024), 128 * 1024);
+
+        let page = runecraft_rt::os::page_size();
+        let (m, _fd) = Mapping::create(1).unwrap();
+        assert!(m.len() >= page.max(PAGE));
+        assert_eq!(m.len() % page, 0);
+        if let Ok(wired) = m.wire() {
+            assert_eq!(wired, m.len());
+        }
     }
 }
