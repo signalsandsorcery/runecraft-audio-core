@@ -10,6 +10,10 @@ keywords.workspace = true
 categories.workspace = true
 publish.workspace = true
 
+[features]
+default = ["std"]
+std = []
+
 [dependencies]
 
 # The mutation check (RUSTFLAGS="--cfg mutant_vocab_unchecked", never in a normal build): `Vocab::check` takes two

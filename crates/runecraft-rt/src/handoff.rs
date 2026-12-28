@@ -72,8 +72,8 @@
 pub mod capture;
 pub use capture::{
     BOUND_FRAME_MAX, BlockCycle, BlockStamp, BlockWriter, CaptureConsumer, CaptureProducer,
-    CaptureShared, STAMP_CLOCK_RESET, STAMP_FORWARD_JUMP, STAMP_RING_ENTRIES, SUPERSEDED,
-    StopAnswer, TakeControl, capture_rings,
+    CaptureShared, MAX_CAPTURE_CHANNELS, STAMP_CLOCK_RESET, STAMP_FORWARD_JUMP, STAMP_RING_ENTRIES,
+    SUPERSEDED, StopAnswer, TakeControl, capture_rings,
 };
 
 pub use runecraft_core::handoff::{

@@ -49,6 +49,7 @@ impl core::default::Default for runecraft_contracts::log::RtEvent
 impl core::fmt::Debug for runecraft_contracts::digest::NoStateHash
 impl core::fmt::Debug for runecraft_contracts::log::Area
 impl core::fmt::Debug for runecraft_contracts::log::AreaKey
+impl core::fmt::Debug for runecraft_contracts::log::AtomicLevelWord32
 impl core::fmt::Debug for runecraft_contracts::log::Event
 impl core::fmt::Debug for runecraft_contracts::log::Level
 impl core::fmt::Debug for runecraft_contracts::log::NullSink
@@ -67,6 +68,7 @@ impl core::marker::Copy for runecraft_contracts::log::Vocab
 impl core::marker::Send for runecraft_contracts::digest::NoStateHash
 impl core::marker::Send for runecraft_contracts::log::Area
 impl core::marker::Send for runecraft_contracts::log::AreaKey
+impl core::marker::Send for runecraft_contracts::log::AtomicLevelWord32
 impl core::marker::Send for runecraft_contracts::log::Event
 impl core::marker::Send for runecraft_contracts::log::Level
 impl core::marker::Send for runecraft_contracts::log::NullSink
@@ -76,6 +78,7 @@ impl core::marker::Send for runecraft_contracts::log::Vocab
 impl core::marker::Sync for runecraft_contracts::digest::NoStateHash
 impl core::marker::Sync for runecraft_contracts::log::Area
 impl core::marker::Sync for runecraft_contracts::log::AreaKey
+impl core::marker::Sync for runecraft_contracts::log::AtomicLevelWord32
 impl core::marker::Sync for runecraft_contracts::log::Event
 impl core::marker::Sync for runecraft_contracts::log::Level
 impl core::marker::Sync for runecraft_contracts::log::NullSink
@@ -93,6 +96,7 @@ pub const fn runecraft_contracts::log::Area::from_u8_const(v: u8) -> runecraft_c
 pub const fn runecraft_contracts::log::Area::id(self) -> u8
 pub const fn runecraft_contracts::log::AreaKey::new(word: &'static core::sync::atomic::AtomicU64, nibble: u8) -> runecraft_contracts::log::AreaKey
 pub const fn runecraft_contracts::log::AreaKey::nibble(self) -> u8
+pub const fn runecraft_contracts::log::AtomicLevelWord32::new(v: u64) -> Self
 pub const fn runecraft_contracts::log::Vocab::check(&self) -> core::result::Result<(), &'static str>
 pub const fn runecraft_contracts::log::Vocab::new(areas: [&'static str; 16], meta_area: runecraft_contracts::log::Area, events: &'static [runecraft_contracts::log::Event]) -> runecraft_contracts::log::Vocab
 pub const fn runecraft_contracts::log::Vocab::with_env(self, levels: &'static str, salt: &'static str) -> runecraft_contracts::log::Vocab
@@ -131,6 +135,8 @@ pub field runecraft_contracts::log::Vocab::thread: &'static str
 pub fn runecraft_contracts::digest::StateHasher::sha256_hex(&self, bytes: &[u8]) -> alloc::string::String
 pub fn runecraft_contracts::log::Area::from_u8(v: u8) -> core::option::Option<runecraft_contracts::log::Area>
 pub fn runecraft_contracts::log::AreaKey::enabled(self, level: runecraft_contracts::log::Level) -> bool
+pub fn runecraft_contracts::log::AtomicLevelWord32::load(&self, order: core::sync::atomic::Ordering) -> u64
+pub fn runecraft_contracts::log::AtomicLevelWord32::store(&self, v: u64, order: core::sync::atomic::Ordering)
 pub fn runecraft_contracts::log::Level::from_name(s: &str) -> core::option::Option<runecraft_contracts::log::Level>
 pub fn runecraft_contracts::log::Level::from_u8(v: u8) -> core::option::Option<runecraft_contracts::log::Level>
 pub fn runecraft_contracts::log::Level::name(self) -> &'static str
@@ -143,11 +149,13 @@ pub mod runecraft_contracts::log
 pub struct runecraft_contracts::digest::NoStateHash;
 pub struct runecraft_contracts::log::Area(_);
 pub struct runecraft_contracts::log::AreaKey {private fields}
+pub struct runecraft_contracts::log::AtomicLevelWord32 {private fields}
 pub struct runecraft_contracts::log::Event
 pub struct runecraft_contracts::log::NullSink;
 pub struct runecraft_contracts::log::Record<'a>
 pub trait runecraft_contracts::digest::StateHasher: core::marker::Send + core::marker::Sync
 pub trait runecraft_contracts::log::LogSink: core::marker::Send + core::marker::Sync
+pub type runecraft_contracts::log::LevelWord = core::sync::atomic::AtomicU64
 pub variant runecraft_contracts::log::Level::Debug = 4
 pub variant runecraft_contracts::log::Level::Error = 1
 pub variant runecraft_contracts::log::Level::Info = 3

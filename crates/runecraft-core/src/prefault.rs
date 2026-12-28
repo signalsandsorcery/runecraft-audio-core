@@ -24,6 +24,6 @@ pub unsafe fn prefault_raw(p: *mut u8, len: usize) {
     }
     for i in prefault_points(len, 1) {
         // SAFETY: forwarded: i < len, inside the caller's writable range, and 0 is a valid byte there.
-        unsafe { std::ptr::write_volatile(p.add(i), 0u8) };
+        unsafe { core::ptr::write_volatile(p.add(i), 0u8) };
     }
 }

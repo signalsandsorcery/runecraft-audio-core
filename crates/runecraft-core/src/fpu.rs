@@ -40,7 +40,7 @@
 //! accesses. It can still move pure register float arithmetic across the write (the Rust/LLVM FP-environment
 //! caveat), so callers wrap an opaque call, the block's work (see [`with_fz`]), never inline float code.
 
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 /// FPCR.FZ / FPSCR.FZ: flush denormal inputs and outputs to zero (bit 24).
 pub const FZ: u64 = 1 << 24;
@@ -288,6 +288,81 @@ fn opaque_call<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+#[cfg_attr(any(target_os = "macos", feature = "std"), allow(dead_code))]
+fn exp10_nostd(x: f64) -> f64 {
+    const POW10_EXACT: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    ];
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return 1.0;
+    }
+    if x > 308.254_715_559_916_75 {
+        return f64::INFINITY;
+    }
+    if x < -323.607_245_338_779_8 {
+        return 0.0;
+    }
+    if (0.0..=22.0).contains(&x) {
+        let idx = x as usize;
+        if (idx as f64) == x {
+            return POW10_EXACT[idx];
+        }
+    }
+    // Cody-Waite range reduction: 10^x = 2^k * e^(d * ln(10)), where d = x - k * log10(2), |k| <= 1075.
+    // LOG10_2_HI has its low 12 mantissa bits cleared so `kf * LOG10_2_HI` is exact in IEEE-754 f64.
+    const LOG2_10: f64 = f64::from_bits(0x400a_934f_0979_a371);
+    const LOG10_2_HI: f64 = f64::from_bits(0x3fd3_4413_509f_7000);
+    const LOG10_2_LO: f64 = f64::from_bits(0x3d43_fde6_23e2_566b);
+    const LN_10_HI: f64 = f64::from_bits(0x4002_6bb1_bbb0_0000);
+    const LN_10_LO: f64 = f64::from_bits(0x3de5_5456_0b75_2b6b);
+
+    let y = x * LOG2_10;
+    let k = (if y >= 0.0 { y + 0.5 } else { y - 0.5 }) as i32;
+    let kf = k as f64;
+    let d_hi = x - kf * LOG10_2_HI;
+    let d = d_hi - kf * LOG10_2_LO;
+    let r = d * LN_10_HI + d * LN_10_LO;
+
+    // 14-term Horner series for e^r on |r| <= 0.5 * ln(2) ~= 0.346574 (< 0.6 ULP in f64).
+    const EXP_COEFFS: [f64; 14] = [
+        1.605_904_383_682_161_3e-10,
+        2.087_675_698_786_81e-9,
+        2.505_210_838_544_172e-8,
+        2.755_731_922_398_589e-7,
+        2.755_731_922_398_589_3e-6,
+        2.480_158_730_158_73e-5,
+        1.984_126_984_126_984e-4,
+        1.388_888_888_888_889e-3,
+        8.333_333_333_333_333e-3,
+        4.166_666_666_666_666_4e-2,
+        1.666_666_666_666_666_6e-1,
+        0.5,
+        1.0,
+        1.0,
+    ];
+    let mut poly = 1.147_074_559_772_972_5e-11;
+    for &c in &EXP_COEFFS {
+        poly = poly * r + c;
+    }
+
+    // Scale by 2^k in two normal f64 steps so subnormals down to 2^-1074 work without branches.
+    let k1 = k / 2;
+    let k2 = k - k1;
+    let s1 = f64::from_bits(((k1 + 1023) as u64) << 52);
+    let s2 = f64::from_bits(((k2 + 1023) as u64) << 52);
+    (poly * s1) * s2
+}
+
+#[cfg_attr(any(target_os = "macos", feature = "std"), allow(dead_code))]
+#[inline]
+fn exp10f_nostd(x: f32) -> f32 {
+    exp10_nostd(f64::from(x)) as f32
+}
+
 /// `10^x` in f32 as libm's `__exp10f` computes it: clang rewrites a C++ `std::pow (10.0f, x)` into a call of
 /// `__exp10f`, which can differ from `powf(10, x)` in the last bit. The built-ins call this so
 /// the fader law is bit-comparable for a null test. Pure: no state, no allocation, no syscall.
@@ -301,9 +376,13 @@ pub fn exp10f(x: f32) -> f32 {
         // SAFETY: a pure libm function of one f32 (libsystem_m); no pointers, no global state.
         unsafe { __exp10f(x) }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), feature = "std"))]
     {
         10f32.powf(x)
+    }
+    #[cfg(all(not(target_os = "macos"), not(feature = "std")))]
+    {
+        exp10f_nostd(x)
     }
 }
 
@@ -320,9 +399,13 @@ pub fn exp10(x: f64) -> f64 {
         // SAFETY: a pure libm function of one f64 (libsystem_m); no pointers, no global state.
         unsafe { __exp10(x) }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), feature = "std"))]
     {
         10f64.powf(x)
+    }
+    #[cfg(all(not(target_os = "macos"), not(feature = "std")))]
+    {
+        exp10_nostd(x)
     }
 }
 
@@ -339,7 +422,7 @@ mod tests {
         all(target_arch = "x86", target_feature = "sse"),
         all(target_arch = "arm", target_feature = "vfp2")
     ))]
-    use std::hint::black_box;
+    use core::hint::black_box;
 
     #[cfg(any(
         target_arch = "aarch64",
@@ -441,18 +524,47 @@ mod tests {
     fn exp10f_is_ten_to_the_x() {
         assert_eq!(exp10f(0.0), 1.0);
         assert_eq!(exp10f(1.0), 10.0);
-        assert!((exp10f(0.3) - 10f32.powf(0.3)).abs() <= f32::EPSILON * 2.0);
+        assert!((exp10f(0.3) - exp10f_nostd(0.3)).abs() <= f32::EPSILON * 2.0);
     }
 
     #[test]
     fn exp10_is_ten_to_the_x() {
         assert_eq!(exp10(0.0), 1.0);
         assert_eq!(exp10(2.0), 100.0);
-        assert!((exp10(-0.35) - 10f64.powf(-0.35)).abs() <= f64::EPSILON * 2.0);
+        assert!((exp10(-0.35) - exp10_nostd(-0.35)).abs() <= f64::EPSILON * 2.0);
     }
 
     #[test]
-    #[cfg(target_arch = "aarch64")]
+    fn exp10_nostd_matches_reference_across_audio_and_ieee_range() {
+        assert_eq!(exp10_nostd(0.0), 1.0);
+        assert_eq!(exp10_nostd(1.0), 10.0);
+        assert_eq!(exp10_nostd(2.0), 100.0);
+        assert_eq!(exp10f_nostd(0.0), 1.0);
+        assert_eq!(exp10f_nostd(1.0), 10.0);
+        assert!(exp10_nostd(f64::NAN).is_nan());
+        assert_eq!(exp10_nostd(f64::INFINITY), f64::INFINITY);
+        assert_eq!(exp10_nostd(f64::NEG_INFINITY), 0.0);
+        for step in -240..=120 {
+            let x = step as f64 * 0.25;
+            let got = exp10_nostd(x);
+            let want = exp10(x);
+            let rel = (got - want).abs() / want;
+            assert!(rel <= f64::EPSILON * 4.0, "x={x}: got={got}, want={want}");
+            if (-37.0..=38.0).contains(&x) {
+                let xf = x as f32;
+                let got_f = exp10f_nostd(xf);
+                let want_f = exp10f(xf);
+                let rel_f = (got_f - want_f).abs() / want_f;
+                assert!(
+                    rel_f <= f32::EPSILON * 2.0,
+                    "xf={xf}: got={got_f}, want={want_f}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", feature = "std"))]
     fn a_fresh_thread_starts_at_fpcr_zero() {
         let _outer = FzScope::enter();
         let child = std::thread::spawn(fpcr).join().unwrap();
@@ -503,9 +615,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "x86", target_feature = "sse")
+    #[cfg(all(
+        feature = "std",
+        any(
+            target_arch = "x86_64",
+            all(target_arch = "x86", target_feature = "sse")
+        )
     ))]
     fn mxcsr_nested_scopes_restore_in_order_and_a_fresh_thread_starts_clean() {
         let before = fpcr();

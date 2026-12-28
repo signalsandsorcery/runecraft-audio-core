@@ -21,12 +21,19 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
-// Per-OS bodies: every function has a macOS body, a Linux body and a Windows body (`cfg(target_os = "macos")` /
-// `cfg(target_os = "linux")` / `cfg(windows)`, or `cfg(unix)` for a body the two unix targets share; never "not
-// macOS"); any other target fails here, loudly, before a silent stub compiles.
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
+// Per-OS bodies: every function has a macOS/iOS body, a Linux/Android body and a Windows body
+// (`cfg(any(target_os = "macos", target_os = "ios"))` / `cfg(any(target_os = "linux", target_os = "android"))` /
+// `cfg(windows)`, or `cfg(unix)` for a body the unix targets share; never "not macOS"); any other target fails here,
+// loudly, before a silent stub compiles.
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android",
+    windows
+)))]
 compile_error!(
-    "runecraft-rt: no implementation for this target (macOS, iOS, Linux and Windows bodies only)"
+    "runecraft-rt: no implementation for this target (macOS, iOS, Linux, Android and Windows bodies only)"
 );
 
 pub use runecraft_core::{fpu, rt_lock};

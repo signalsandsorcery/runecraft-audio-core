@@ -26,6 +26,13 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+/// Normal (non-realtime) scheduler policy constant (`SCHED_NORMAL` on Android Bionic, `SCHED_OTHER` on Linux).
+#[cfg(target_os = "android")]
+pub(crate) const SCHED_NORMAL_POLICY: libc::c_int = libc::SCHED_NORMAL;
+/// Normal (non-realtime) scheduler policy constant (`SCHED_OTHER` on Linux, `SCHED_NORMAL` on Android Bionic).
+#[cfg(not(target_os = "android"))]
+pub(crate) const SCHED_NORMAL_POLICY: libc::c_int = libc::SCHED_OTHER;
+
 /// The SCHED_FIFO priority asked for: mid-range, at or under rtkit's usual maximum (20).
 pub(crate) const PRIORITY: i32 = 20;
 /// A second, lower priority to ask rtkit for, should it cap lower.
@@ -128,24 +135,31 @@ impl RtOps for Os {
     }
 
     fn set_rttime(&mut self, soft_us: u64, hard_us: u64) -> bool {
-        let mut cur = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: a live out-parameter.
-        if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut cur) } != 0 {
-            return false;
+        #[cfg(target_os = "android")]
+        {
+            // Android Bionic does not expose RLIMIT_RTTIME or desktop RealtimeKit over D-Bus.
+            let _ = (soft_us, hard_us);
+            false
         }
-        let new = libc::rlimit {
-            rlim_cur: cur.rlim_cur.min(soft_us),
-            rlim_max: cur.rlim_max.min(hard_us),
-        };
-        let new = libc::rlimit {
-            rlim_cur: new.rlim_cur.min(new.rlim_max),
-            ..new
-        };
-        // SAFETY: a live rlimit; lowering a limit needs no privilege.
-        unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &new) == 0 }
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut cur = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: a live out-parameter.
+            if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut cur) } != 0 {
+                return false;
+            }
+            let soft = (soft_us.min(libc::rlim_t::MAX as u64) as libc::rlim_t).min(cur.rlim_cur);
+            let hard = (hard_us.min(libc::rlim_t::MAX as u64) as libc::rlim_t).min(cur.rlim_max);
+            let new = libc::rlimit {
+                rlim_cur: soft.min(hard),
+                rlim_max: hard,
+            };
+            // SAFETY: a live rlimit; lowering a limit needs no privilege.
+            unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &new) == 0 }
+        }
     }
 
     fn rtkit(&mut self, prio: i32) -> Rtkit {
@@ -174,7 +188,7 @@ pub(crate) fn demote() -> bool {
     }
     let p = libc::sched_param { sched_priority: 0 };
     // SAFETY: pid 0 is the calling thread; a live sched_param, only read.
-    unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK, &p) == 0 }
+    unsafe { libc::sched_setscheduler(0, SCHED_NORMAL_POLICY | libc::SCHED_RESET_ON_FORK, &p) == 0 }
 }
 
 /// Whether a time constraint is one the other systems accept: a non-zero period and computation, the computation

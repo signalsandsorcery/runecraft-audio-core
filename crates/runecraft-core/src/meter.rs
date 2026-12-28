@@ -3,7 +3,12 @@
 //! DSP meter computation belongs in `Cantrips`; this module transports computed
 //! [`MeterSnapshot`]s from the realtime audio thread to a UI/control reader.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+#[cfg(not(target_has_atomic = "64"))]
+use crate::atomic64::AtomicU64Fallback as SlotU64;
+use alloc::vec::Vec;
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::AtomicU64 as SlotU64;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// A single audio-block meter snapshot produced by `Cantrips` and transported by `Runecraft`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,7 +22,7 @@ pub struct MeterSnapshot {
 }
 
 struct AtomicSlot {
-    frame: AtomicU64,
+    frame: SlotU64,
     peak_bits: AtomicU32,
     rms_bits: AtomicU32,
 }
@@ -25,7 +30,7 @@ struct AtomicSlot {
 impl AtomicSlot {
     fn new() -> Self {
         Self {
-            frame: AtomicU64::new(0),
+            frame: SlotU64::new(0),
             peak_bits: AtomicU32::new(0),
             rms_bits: AtomicU32::new(0),
         }
@@ -43,7 +48,7 @@ pub struct MeterSnapshotRing {
     read_pos: AtomicUsize,
     writer_busy: AtomicBool,
     reader_busy: AtomicBool,
-    dropped: AtomicU64,
+    dropped: SlotU64,
 }
 
 impl MeterSnapshotRing {
@@ -58,7 +63,7 @@ impl MeterSnapshotRing {
             read_pos: AtomicUsize::new(0),
             writer_busy: AtomicBool::new(false),
             reader_busy: AtomicBool::new(false),
-            dropped: AtomicU64::new(0),
+            dropped: SlotU64::new(0),
         }
     }
 
@@ -70,7 +75,10 @@ impl MeterSnapshotRing {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            #[cfg(target_has_atomic = "64")]
             self.dropped.fetch_add(1, Ordering::Relaxed);
+            #[cfg(not(target_has_atomic = "64"))]
+            self.dropped.fetch_add_one(Ordering::Relaxed);
             return false;
         }
         let r = self.read_pos.load(Ordering::Acquire);
@@ -78,7 +86,10 @@ impl MeterSnapshotRing {
         let next = (w + 1) % self.capacity;
         if next == r {
             self.writer_busy.store(false, Ordering::Release);
+            #[cfg(target_has_atomic = "64")]
             self.dropped.fetch_add(1, Ordering::Relaxed);
+            #[cfg(not(target_has_atomic = "64"))]
+            self.dropped.fetch_add_one(Ordering::Relaxed);
             return false;
         }
         let slot = &self.slots[w];
@@ -157,6 +168,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn meter_snapshot_ring_concurrent_wraparound_never_tears_fields() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};

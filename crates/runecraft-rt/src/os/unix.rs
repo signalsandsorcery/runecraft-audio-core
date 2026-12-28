@@ -121,7 +121,9 @@ pub(super) fn set_memlock_soft_limit(bytes: u64) -> bool {
         if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) != 0 {
             return false;
         }
-        lim.rlim_cur = (bytes as libc::rlim_t).min(lim.rlim_max);
+        lim.rlim_cur = libc::rlim_t::try_from(bytes)
+            .unwrap_or(libc::rlim_t::MAX)
+            .min(lim.rlim_max);
         libc::setrlimit(libc::RLIMIT_MEMLOCK, &lim) == 0
     }
 }
@@ -185,7 +187,9 @@ fn raise_soft_limit(resource: RlimitResource, ceiling: u64) -> Option<NofileRais
                 lim.rlim_cur = if target == u64::MAX {
                     lim.rlim_max
                 } else {
-                    target as libc::rlim_t
+                    libc::rlim_t::try_from(target)
+                        .unwrap_or(libc::rlim_t::MAX)
+                        .min(lim.rlim_max)
                 };
                 libc::setrlimit(resource, &lim)
             } else {

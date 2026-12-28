@@ -23,10 +23,10 @@
 //! access to the value happens-after the previous holder's last access, and `WiredLock<T>` is `Sync` whenever
 //! `T: Send` (as `Mutex<T>`).
 
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(loom)]
 use loom::sync::atomic::{AtomicU32, Ordering};
-#[cfg(not(loom))]
-use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The orderings of an acquisition: AcqRel when it takes the lock, Acquire when it misses
 /// (module docs). `--cfg mutant_rt_lock_acquire_only` restores (Acquire, Relaxed): the loom
@@ -50,7 +50,7 @@ const SPINS: u32 = 64;
 pub struct WiredLock<T> {
     word: AtomicU32,
     #[cfg(not(loom))]
-    value: std::cell::UnsafeCell<T>,
+    value: core::cell::UnsafeCell<T>,
     #[cfg(loom)]
     value: loom::cell::UnsafeCell<T>,
 }
@@ -60,8 +60,8 @@ unsafe impl<T: Send> Send for WiredLock<T> {}
 // SAFETY: as above: one guard at a time, each access ordered by the word.
 unsafe impl<T: Send> Sync for WiredLock<T> {}
 
-impl<T: std::fmt::Debug> std::fmt::Debug for WiredLock<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: core::fmt::Debug> core::fmt::Debug for WiredLock<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("WiredLock")
             .field("held", &self.is_locked())
             .finish()
@@ -82,7 +82,7 @@ impl<T> WiredLock<T> {
         WiredLock {
             word: AtomicU32::new(FREE),
             #[cfg(not(loom))]
-            value: std::cell::UnsafeCell::new(value),
+            value: core::cell::UnsafeCell::new(value),
             #[cfg(loom)]
             value: loom::cell::UnsafeCell::new(value),
         }
@@ -103,7 +103,7 @@ impl<T> WiredLock<T> {
     #[inline]
     pub fn try_lock(&self) -> Option<WiredLockGuard<'_, T>> {
         #[cfg(mutant_rt_lock_allocates)]
-        drop(std::hint::black_box(Box::new(0u8)));
+        drop(core::hint::black_box(alloc::boxed::Box::new(0u8)));
         #[cfg(mutant_rt_lock_blocks)]
         return Some(self.lock());
         #[allow(unreachable_code)]
@@ -129,14 +129,16 @@ impl<T> WiredLock<T> {
                 {
                     return self.guard();
                 }
-                std::hint::spin_loop();
+                core::hint::spin_loop();
             }
             #[cfg(loom)]
             if self.word.compare_exchange(FREE, HELD, TAKE, MISS).is_ok() {
                 return self.guard();
             }
-            #[cfg(not(loom))]
+            #[cfg(all(not(loom), feature = "std"))]
             std::thread::yield_now();
+            #[cfg(all(not(loom), not(feature = "std")))]
+            core::hint::spin_loop();
             #[cfg(loom)]
             loom::thread::yield_now();
         }
@@ -156,10 +158,10 @@ impl<T> WiredLock<T> {
     /// The value, with the lock gone (loom's cell has no `into_inner`: the value is moved out under `with_mut`).
     #[cfg(loom)]
     pub fn into_inner(self) -> T {
-        let me = std::mem::ManuallyDrop::new(self);
+        let me = core::mem::ManuallyDrop::new(self);
         // SAFETY: `self` is owned, so no guard exists; the value is read out once and `me` is never dropped (its
         // cell is forgotten after the read), so the value is neither dropped twice nor used again.
-        me.value.with(|p| unsafe { std::ptr::read(p) })
+        me.value.with(|p| unsafe { core::ptr::read(p) })
     }
 
     /// The value, by `&mut` (no guard can exist).
@@ -169,7 +171,7 @@ impl<T> WiredLock<T> {
     }
 }
 
-impl<T> std::ops::Deref for WiredLockGuard<'_, T> {
+impl<T> core::ops::Deref for WiredLockGuard<'_, T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
@@ -186,7 +188,7 @@ impl<T> std::ops::Deref for WiredLockGuard<'_, T> {
     }
 }
 
-impl<T> std::ops::DerefMut for WiredLockGuard<'_, T> {
+impl<T> core::ops::DerefMut for WiredLockGuard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
         #[cfg(not(loom))]
@@ -211,8 +213,8 @@ impl<T> Drop for WiredLockGuard<'_, T> {
     }
 }
 
-impl<T: std::fmt::Debug> std::fmt::Debug for WiredLockGuard<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: core::fmt::Debug> core::fmt::Debug for WiredLockGuard<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("WiredLockGuard").field(&**self).finish()
     }
 }

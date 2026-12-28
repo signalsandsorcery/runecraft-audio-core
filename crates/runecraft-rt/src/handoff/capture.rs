@@ -224,6 +224,9 @@ const MAX_CAPTURE_FRAMES: usize = 1usize << 40;
 #[cfg(not(target_pointer_width = "64"))]
 const MAX_CAPTURE_FRAMES: usize = usize::MAX / 8;
 
+/// Maximum interleaved channel count supported by [`capture_rings`] (MADI / Dante / RAVENNA interfaces).
+pub const MAX_CAPTURE_CHANNELS: usize = 256;
+
 /// A capture ring of `frames` frames × `channels` interleaved channels (both at least 1), zero-filled and wired if
 /// `mlock` allows (else usable unwired: [`CaptureShared::is_wired`]), and a stamp ring of `stamps` entries (rounded up
 /// to a power of two). Control calls it when the input device opens, before `AudioDeviceStart`, never the IOProc.
@@ -233,7 +236,7 @@ pub fn capture_rings(
     stamps: usize,
 ) -> Result<(CaptureProducer, CaptureConsumer, Arc<CaptureShared>), crate::os::MapError> {
     let frames = frames.clamp(1, MAX_CAPTURE_FRAMES);
-    let channels = channels.clamp(1, 64);
+    let channels = channels.clamp(1, MAX_CAPTURE_CHANNELS);
     let slots = frames.checked_mul(channels).ok_or(crate::os::MapError {
         bytes: usize::MAX,
         errno: libc::ENOMEM,
@@ -742,6 +745,25 @@ mod tests {
         assert_eq!(out, [5.0, 6.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(c.read(&mut out), 0);
         assert!(c.pop_stamp().is_none());
+    }
+
+    #[test]
+    fn capture_rings_supports_up_to_256_channels() {
+        let (mut p, mut c, sh) = capture_rings(8, MAX_CAPTURE_CHANNELS, 4).unwrap();
+        assert_eq!(sh.channels(), 256);
+        assert_eq!(sh.capacity_frames(), 8);
+        let src: Vec<f32> = (0..512).map(|i| i as f32).collect();
+        let mut w = p.begin(2).unwrap();
+        assert_eq!(w.write(&src), 512);
+        w.commit(stamp(1, 0));
+        let s = c.pop_stamp().unwrap();
+        assert_eq!(s.frames, 2);
+        let mut dst = vec![0.0f32; 512];
+        assert_eq!(c.read(&mut dst), 512);
+        assert_eq!(dst, src);
+
+        let (_, _, clamped) = capture_rings(4, 300, 4).unwrap();
+        assert_eq!(clamped.channels(), MAX_CAPTURE_CHANNELS);
     }
 
     #[test]

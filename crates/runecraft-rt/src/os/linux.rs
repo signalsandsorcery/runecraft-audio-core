@@ -461,8 +461,9 @@ mod tests {
         // SAFETY: pid 0 is the calling thread; no arguments are written.
         let policy = || unsafe { libc::sched_getscheduler(0) };
         std::thread::spawn(move || {
+            let normal = role::linux::SCHED_NORMAL_POLICY;
             assert!(demote_current(), "a normal thread demotes as a no-op");
-            assert_eq!(policy() & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
+            assert_eq!(policy() & !libc::SCHED_RESET_ON_FORK, normal);
             let ms = Duration::from_millis;
             let rt = ThreadClass::Realtime {
                 period: ms(10),
@@ -484,10 +485,10 @@ mod tests {
             );
             let other = std::thread::spawn(policy).join().unwrap();
             assert!(demote_current());
-            assert_eq!(policy(), libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK);
+            assert_eq!(policy(), normal | libc::SCHED_RESET_ON_FORK);
             assert_eq!(
                 other & !libc::SCHED_RESET_ON_FORK,
-                libc::SCHED_OTHER,
+                normal,
                 "a new thread starts normal"
             );
         })

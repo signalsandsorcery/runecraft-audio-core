@@ -45,7 +45,7 @@ impl<'a, T> core::marker::Sync for runecraft_core::rt_lock::WiredLockGuard<'a, T
 impl<H, P> !core::marker::Sync for runecraft_core::handoff::Parcel<H, P>
 impl<H, P> !core::marker::Sync for runecraft_core::handoff::Publisher<H, P>
 impl<H, P> !core::marker::Sync for runecraft_core::handoff::Taken<H, P>
-impl<H, P> core::marker::Send for runecraft_core::handoff::Parcel<H, P> where H: core::marker::Send, UnsafeCell<core::option::Option<P>>: core::marker::Send
+impl<H, P> core::marker::Send for runecraft_core::handoff::Parcel<H, P> where H: core::marker::Send, UnsafeCell<core::option::Option<P>>: core::marker::Send, core::sync::atomic::Atomic<*mut runecraft_core::handoff::Parcel<H, P>>: core::marker::Send
 impl<H, P> core::marker::Send for runecraft_core::handoff::Settled<H, P> where H: core::marker::Send, P: core::marker::Send
 impl<H, P> core::marker::Send for runecraft_core::handoff::Taken<H, P> where alloc::boxed::Box<runecraft_core::handoff::Parcel<H, P>>: core::marker::Send
 impl<H, P> core::marker::Send for runecraft_core::handoff::Taker<H, P> where alloc::rcs::arc::Arc<MailboxShared<H, P>>: core::marker::Send

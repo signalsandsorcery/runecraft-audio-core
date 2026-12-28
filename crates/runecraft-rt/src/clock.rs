@@ -6,7 +6,10 @@
 //! `OnceLock`s are std's in every build (a loom model never reads the timebase from more than one model thread).
 
 #[cfg_attr(any(target_os = "macos", target_os = "ios"), path = "clock/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "clock/linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "clock/linux.rs"
+)]
 #[cfg_attr(windows, path = "clock/windows.rs")]
 mod platform;
 

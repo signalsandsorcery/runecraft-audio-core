@@ -17,7 +17,7 @@ use std::time::Duration;
 mod unix;
 
 #[cfg_attr(any(target_os = "macos", target_os = "ios"), path = "os/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "os/linux.rs")]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), path = "os/linux.rs")]
 #[cfg_attr(windows, path = "os/win.rs")]
 mod platform;
 

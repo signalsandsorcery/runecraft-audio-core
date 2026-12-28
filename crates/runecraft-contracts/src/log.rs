@@ -11,8 +11,12 @@
 //! - [`RtEvent`]: the fixed 64-byte realtime record a realtime thread pushes into its ring.
 //! - [`MAX_CORR_BYTES`] and [`corr_ok`]: the correlation id's grammar, checked at every hop.
 
-use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use alloc::borrow::Cow;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The levels, in order: a site at level `l` is on when its area's level is `>= l`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,16 +83,76 @@ pub fn corr_ok(corr: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
+/// A 64-bit level word split across two [`AtomicU32`] halves for 32-bit MCU targets without 64-bit atomics.
+///
+/// Each 4-bit area nibble resides wholly within either `lo` (nibbles `0..8`) or `hi` (nibbles `8..16`), so an
+/// [`AreaKey::enabled`] check remains a single tear-free 32-bit relaxed load.
+#[derive(Debug)]
+pub struct AtomicLevelWord32 {
+    lo: AtomicU32,
+    hi: AtomicU32,
+}
+
+impl AtomicLevelWord32 {
+    /// Creates a 64-bit level word initialized to `v`.
+    pub const fn new(v: u64) -> Self {
+        Self {
+            lo: AtomicU32::new(v as u32),
+            hi: AtomicU32::new((v >> 32) as u32),
+        }
+    }
+
+    /// Loads the combined 64-bit level word.
+    #[inline]
+    pub fn load(&self, order: Ordering) -> u64 {
+        let lo = self.lo.load(order) as u64;
+        let hi = self.hi.load(order) as u64;
+        (hi << 32) | lo
+    }
+
+    /// Stores `v` across the two 32-bit halves.
+    #[inline]
+    pub fn store(&self, v: u64, order: Ordering) {
+        self.lo.store(v as u32, order);
+        self.hi.store((v >> 32) as u32, order);
+    }
+
+    #[cfg_attr(target_has_atomic = "64", allow(dead_code))]
+    #[inline(always)]
+    const fn half_and_shift(&self, nibble: u8) -> (&AtomicU32, u8) {
+        assert!(nibble < 16, "an area is a nibble");
+        if nibble < 8 {
+            (&self.lo, nibble * 4)
+        } else {
+            (&self.hi, nibble * 4)
+        }
+    }
+}
+
+/// Platform atomic backing for a 16-nibble [`AreaKey`] level word (`AtomicU64` where 64-bit atomics exist,
+/// [`AtomicLevelWord32`] on 32-bit MCUs).
+#[cfg(target_has_atomic = "64")]
+pub type LevelWord = AtomicU64;
+
+/// Platform atomic backing for a 16-nibble [`AreaKey`] level word ([`AtomicLevelWord32`] on 32-bit MCUs without
+/// 64-bit atomics).
+#[cfg(not(target_has_atomic = "64"))]
+pub type LevelWord = AtomicLevelWord32;
+
 /// An area's place in a level word: the word (a static the application owns) and the area's nibble (0 to 15) in it.
 /// Copy, two words; checking it reads the word once.
 #[derive(Clone, Copy, Debug)]
 pub struct AreaKey {
+    #[cfg(target_has_atomic = "64")]
     word: &'static AtomicU64,
+    #[cfg(not(target_has_atomic = "64"))]
+    word: &'static AtomicU32,
     shift: u8,
 }
 
 impl AreaKey {
     /// The area at `nibble` (0 to 15; a larger nibble fails to compile in a const, panics otherwise) of `word`.
+    #[cfg(target_has_atomic = "64")]
     pub const fn new(word: &'static AtomicU64, nibble: u8) -> AreaKey {
         assert!(nibble < 16, "an area is a nibble");
         AreaKey {
@@ -97,10 +161,25 @@ impl AreaKey {
         }
     }
 
+    /// The area at `nibble` (0 to 15; a larger nibble fails to compile in a const, panics otherwise) of `word`.
+    #[cfg(not(target_has_atomic = "64"))]
+    pub const fn new(word: &'static AtomicLevelWord32, nibble: u8) -> AreaKey {
+        let (half, shift) = word.half_and_shift(nibble);
+        AreaKey { word: half, shift }
+    }
+
     /// Whether a site of this area at `level` is on. One relaxed load and a compare: realtime-safe.
+    #[cfg(target_has_atomic = "64")]
     #[inline(always)]
     pub fn enabled(self, level: Level) -> bool {
         ((self.word.load(Ordering::Relaxed) >> (self.shift as u32)) & 0xF) >= level as u64
+    }
+
+    /// Whether a site of this area at `level` is on. One relaxed load and a compare: realtime-safe.
+    #[cfg(not(target_has_atomic = "64"))]
+    #[inline(always)]
+    pub fn enabled(self, level: Level) -> bool {
+        ((self.word.load(Ordering::Relaxed) >> ((self.shift & 31) as u32)) & 0xF) >= level as u32
     }
 
     /// The area's nibble in the level word.
@@ -386,8 +465,8 @@ pub trait LogSink: Send + Sync {
     fn record(&self, r: &Record<'_>);
 }
 
-impl std::fmt::Debug for dyn LogSink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for dyn LogSink {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("dyn LogSink")
     }
 }
@@ -422,22 +501,24 @@ pub struct RtEvent {
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<RtEvent>() == 64);
-    assert!(std::mem::align_of::<RtEvent>() == 8);
-    assert!(std::mem::offset_of!(RtEvent, mono) == 0);
-    assert!(std::mem::offset_of!(RtEvent, code) == 8);
-    assert!(std::mem::offset_of!(RtEvent, area) == 10);
-    assert!(std::mem::offset_of!(RtEvent, level) == 11);
-    assert!(std::mem::offset_of!(RtEvent, seq) == 12);
-    assert!(std::mem::offset_of!(RtEvent, corr) == 16);
-    assert!(std::mem::offset_of!(RtEvent, a) == 24);
+    assert!(core::mem::size_of::<RtEvent>() == 64);
+    assert!(core::mem::align_of::<RtEvent>() == 8);
+    assert!(core::mem::offset_of!(RtEvent, mono) == 0);
+    assert!(core::mem::offset_of!(RtEvent, code) == 8);
+    assert!(core::mem::offset_of!(RtEvent, area) == 10);
+    assert!(core::mem::offset_of!(RtEvent, level) == 11);
+    assert!(core::mem::offset_of!(RtEvent, seq) == 12);
+    assert!(core::mem::offset_of!(RtEvent, corr) == 16);
+    assert!(core::mem::offset_of!(RtEvent, a) == 24);
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec};
 
-    static WORD: AtomicU64 = AtomicU64::new(0x2222_2222_2222_2222);
+    static WORD: LevelWord = LevelWord::new(0x2222_2222_2222_2222);
+    static WORD32: AtomicLevelWord32 = AtomicLevelWord32::new(0x5432_1054_3210_5432);
 
     #[test]
     fn an_area_key_reads_its_nibble_of_the_word() {
@@ -524,5 +605,19 @@ mod tests {
         let s: &dyn LogSink = &NullSink;
         s.record(&r);
         assert_eq!(format!("{s:?}"), "dyn LogSink");
+    }
+
+    #[test]
+    fn atomic_level_word_32_splits_and_reads_all_sixteen_nibbles() {
+        assert_eq!(WORD32.load(Ordering::Relaxed), 0x5432_1054_3210_5432);
+        for nibble in 0u8..16 {
+            let (half, shift) = WORD32.half_and_shift(nibble);
+            assert_eq!(shift / 4, nibble);
+            let raw = (half.load(Ordering::Relaxed) >> ((shift & 31) as u32)) & 0xF;
+            let expected = ((0x5432_1054_3210_5432u64 >> (nibble as u32 * 4)) & 0xF) as u32;
+            assert_eq!(raw, expected, "nibble {nibble}");
+        }
+        WORD32.store(0x1234_5678_9ABC_DEF0, Ordering::Relaxed);
+        assert_eq!(WORD32.load(Ordering::Relaxed), 0x1234_5678_9ABC_DEF0);
     }
 }

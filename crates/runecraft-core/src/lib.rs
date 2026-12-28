@@ -8,10 +8,14 @@
 //!
 //! `runecraft-rt` re-exports all of it and adds what does need the operating system: threads, locked memory, the clock
 //! and the allocation guard.
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
+extern crate alloc;
+
+pub(crate) mod atomic64;
 pub mod fpu;
 pub mod handoff;
 pub mod meter;

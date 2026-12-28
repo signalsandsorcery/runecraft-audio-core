@@ -14,31 +14,37 @@
 //! between `tail` and `head + capacity` by the one producer, and read only between `head` and `tail` by the one
 //! consumer; an [`Exclusive`] value is touched only by the side its owner word names.
 
-use std::marker::PhantomData;
-use std::mem::MaybeUninit;
-use std::ptr::{self, NonNull};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
+use core::ptr::{self, NonNull};
 
 #[cfg(loom)]
 use loom::cell::UnsafeCell;
 #[cfg(loom)]
 use loom::sync::Arc;
 #[cfg(loom)]
-use loom::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use loom::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64 as CounterU64, AtomicUsize, Ordering};
 
+#[cfg(all(not(loom), not(target_has_atomic = "64")))]
+use crate::atomic64::AtomicU64Fallback as CounterU64;
 #[cfg(not(loom))]
-use std::sync::Arc;
+use alloc::sync::Arc;
+#[cfg(all(not(loom), target_has_atomic = "64"))]
+use core::sync::atomic::AtomicU64 as CounterU64;
 #[cfg(not(loom))]
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
-/// `std::cell::UnsafeCell` with loom's closure API, so one body serves both builds.
+/// `core::cell::UnsafeCell` with loom's closure API, so one body serves both builds.
 #[cfg(not(loom))]
 #[derive(Debug)]
-struct UnsafeCell<T>(std::cell::UnsafeCell<T>);
+struct UnsafeCell<T>(core::cell::UnsafeCell<T>);
 
 #[cfg(not(loom))]
 impl<T> UnsafeCell<T> {
     fn new(v: T) -> Self {
-        UnsafeCell(std::cell::UnsafeCell::new(v))
+        UnsafeCell(core::cell::UnsafeCell::new(v))
     }
     fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
         f(self.0.get())
@@ -63,7 +69,7 @@ pub struct Parcel<H, P> {
 
 struct MailboxShared<H, P> {
     slot: AtomicPtr<Parcel<H, P>>,
-    epoch: AtomicU64,
+    epoch: CounterU64,
     /// Parcels whose deallocation is deferred until both `Publisher` and `Taker` have been dropped.
     /// Touched only by `Publisher::drop` (push) and `MailboxShared::drop` (drain); `Taker` never accesses it.
     orphan_head: AtomicPtr<Parcel<H, P>>,
@@ -92,7 +98,7 @@ impl<H, P> Drop for MailboxShared<H, P> {
 pub fn mailbox<H: Send + Sync, P: Send>(drop_list_cap: usize) -> (Publisher<H, P>, Taker<H, P>) {
     let shared = Arc::new(MailboxShared {
         slot: AtomicPtr::new(ptr::null_mut()),
-        epoch: AtomicU64::new(0),
+        epoch: CounterU64::new(0),
         orphan_head: AtomicPtr::new(ptr::null_mut()),
     });
     let publisher = Publisher {
@@ -348,7 +354,10 @@ impl<H: Send + Sync, P: Send> Taker<H, P> {
     /// Callback step 4: `epoch += 1` (Release), at the end of every cycle.
     #[inline]
     pub fn end_cycle(&mut self) {
+        #[cfg(any(loom, target_has_atomic = "64"))]
         self.shared.epoch.fetch_add(1, Ordering::Release);
+        #[cfg(all(not(loom), not(target_has_atomic = "64")))]
+        self.shared.epoch.inc_single_writer(Ordering::Release);
     }
 }
 
@@ -477,7 +486,7 @@ impl<T> Drop for RingShared<T> {
 /// the whole last slot.
 #[cfg(not(loom))]
 fn prefault_slots<T>(buf: &[UnsafeCell<MaybeUninit<T>>]) {
-    let size = std::mem::size_of::<T>();
+    let size = core::mem::size_of::<T>();
     if size == 0 {
         return;
     }
@@ -521,7 +530,7 @@ pub fn ring<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
 
 /// Makes a ring end `Send` but not `Sync` (`Cell<()>` is `Send + !Sync`, zero-sized): a shared reference to an end
 /// can never cross a thread, so its one owner uses it through `&mut` (the *Rings* contract above).
-type OneEnd = PhantomData<std::cell::Cell<()>>;
+type OneEnd = PhantomData<core::cell::Cell<()>>;
 
 /// The producing end of a [`ring`]: exactly one per ring, `Send` but neither `Clone` nor `Sync`.
 ///
@@ -797,7 +806,7 @@ pub enum Owner {
 /// The callback context behind the owner word.
 pub struct Exclusive<T> {
     owner: AtomicU8,
-    late: AtomicU64,
+    late: CounterU64,
     value: UnsafeCell<T>,
 }
 
@@ -815,7 +824,7 @@ impl<T: Send> Exclusive<T> {
     pub fn new(value: T) -> Exclusive<T> {
         Exclusive {
             owner: AtomicU8::new(IDLE),
-            late: AtomicU64::new(0),
+            late: CounterU64::new(0),
             value: UnsafeCell::new(value),
         }
     }
@@ -837,7 +846,10 @@ impl<T: Send> Exclusive<T> {
                 _not_send: PhantomData,
             }),
             Err(_) => {
+                #[cfg(any(loom, target_has_atomic = "64"))]
                 self.late.fetch_add(1, Ordering::Relaxed);
+                #[cfg(all(not(loom), not(target_has_atomic = "64")))]
+                self.late.fetch_add_one(Ordering::Relaxed);
                 Err(Late)
             }
         }
@@ -933,7 +945,7 @@ impl<T> Drop for ControlGuard<T> {
 #[cfg(test)]
 mod sas057_tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use core::sync::atomic::AtomicUsize;
 
     #[test]
     fn dropping_publisher_while_taker_holds_peek_is_sound_and_frees_on_taker_drop() {
