@@ -151,8 +151,10 @@ impl RtOps for Os {
             if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut cur) } != 0 {
                 return false;
             }
-            let soft = (soft_us.min(libc::rlim_t::MAX as u64) as libc::rlim_t).min(cur.rlim_cur);
-            let hard = (hard_us.min(libc::rlim_t::MAX as u64) as libc::rlim_t).min(cur.rlim_max);
+            #[allow(clippy::unnecessary_cast)]
+            let rlim_max = libc::rlim_t::MAX as u64;
+            let soft = (soft_us.min(rlim_max) as libc::rlim_t).min(cur.rlim_cur);
+            let hard = (hard_us.min(rlim_max) as libc::rlim_t).min(cur.rlim_max);
             let new = libc::rlimit {
                 rlim_cur: soft.min(hard),
                 rlim_max: hard,
