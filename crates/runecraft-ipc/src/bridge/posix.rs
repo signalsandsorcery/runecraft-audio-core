@@ -42,7 +42,7 @@ fn map_fd(fd: BorrowedFd<'_>, len: usize) -> io::Result<NonNull<u8>> {
 
 impl Mapping {
     /// Creation: `shm_open("/rc-cb-<pid>-<n>", O_CREAT | O_EXCL | O_RDWR, 0600)`, `shm_unlink` at once, one
-    /// `ftruncate` to `len` (rounded up to [`PAGE`]), `mmap`. Returns the mapping (zero-filled) and the object that
+    /// `ftruncate` to `len` (rounded up to `PAGE`), `mmap`. Returns the mapping (zero-filled) and the object that
     /// travels to the child: on unix the close-on-exec descriptor, given read-write, that rides
     /// `SCM_RIGHTS` exactly as before.
     pub fn create(len: usize) -> io::Result<(Mapping, crate::channel::Transferable)> {

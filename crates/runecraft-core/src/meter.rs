@@ -37,6 +37,21 @@ impl AtomicSlot {
     }
 }
 
+/// Cache-line padding to keep producer-written and consumer-written atomics off the same line.
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+struct ProducerState {
+    busy: AtomicBool,
+    read_cache: AtomicUsize,
+    dropped: SlotU64,
+}
+
+struct ConsumerState {
+    busy: AtomicBool,
+    write_cache: AtomicUsize,
+}
+
 /// Fixed-capacity lock-free SPSC ring for [`MeterSnapshot`]s.
 ///
 /// `push` and `pop` allocate nothing and never block. When full, `push` drops the new
@@ -44,11 +59,10 @@ impl AtomicSlot {
 pub struct MeterSnapshotRing {
     slots: Vec<AtomicSlot>,
     capacity: usize,
-    write_pos: AtomicUsize,
-    read_pos: AtomicUsize,
-    writer_busy: AtomicBool,
-    reader_busy: AtomicBool,
-    dropped: SlotU64,
+    producer: CachePadded<ProducerState>,
+    write_pos: CachePadded<AtomicUsize>,
+    consumer: CachePadded<ConsumerState>,
+    read_pos: CachePadded<AtomicUsize>,
 }
 
 impl MeterSnapshotRing {
@@ -59,11 +73,17 @@ impl MeterSnapshotRing {
         Self {
             slots,
             capacity: cap,
-            write_pos: AtomicUsize::new(0),
-            read_pos: AtomicUsize::new(0),
-            writer_busy: AtomicBool::new(false),
-            reader_busy: AtomicBool::new(false),
-            dropped: SlotU64::new(0),
+            producer: CachePadded(ProducerState {
+                busy: AtomicBool::new(false),
+                read_cache: AtomicUsize::new(0),
+                dropped: SlotU64::new(0),
+            }),
+            write_pos: CachePadded(AtomicUsize::new(0)),
+            consumer: CachePadded(ConsumerState {
+                busy: AtomicBool::new(false),
+                write_cache: AtomicUsize::new(0),
+            }),
+            read_pos: CachePadded(AtomicUsize::new(0)),
         }
     }
 
@@ -71,26 +91,32 @@ impl MeterSnapshotRing {
     /// or if another producer is concurrently pushing (never blocks or tears a slot).
     pub fn push(&self, snapshot: MeterSnapshot) -> bool {
         if self
-            .writer_busy
+            .producer
+            .0
+            .busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
             #[cfg(target_has_atomic = "64")]
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            self.producer.0.dropped.fetch_add(1, Ordering::Relaxed);
             #[cfg(not(target_has_atomic = "64"))]
-            self.dropped.fetch_add_one(Ordering::Relaxed);
+            self.producer.0.dropped.fetch_add_one(Ordering::Relaxed);
             return false;
         }
-        let r = self.read_pos.load(Ordering::Acquire);
-        let w = self.write_pos.load(Ordering::Relaxed);
-        let next = (w + 1) % self.capacity;
+        let w = self.write_pos.0.load(Ordering::Relaxed);
+        let next = if w + 1 == self.capacity { 0 } else { w + 1 };
+        let mut r = self.producer.0.read_cache.load(Ordering::Relaxed);
         if next == r {
-            self.writer_busy.store(false, Ordering::Release);
-            #[cfg(target_has_atomic = "64")]
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            #[cfg(not(target_has_atomic = "64"))]
-            self.dropped.fetch_add_one(Ordering::Relaxed);
-            return false;
+            r = self.read_pos.0.load(Ordering::Acquire);
+            self.producer.0.read_cache.store(r, Ordering::Relaxed);
+            if next == r {
+                self.producer.0.busy.store(false, Ordering::Release);
+                #[cfg(target_has_atomic = "64")]
+                self.producer.0.dropped.fetch_add(1, Ordering::Relaxed);
+                #[cfg(not(target_has_atomic = "64"))]
+                self.producer.0.dropped.fetch_add_one(Ordering::Relaxed);
+                return false;
+            }
         }
         let slot = &self.slots[w];
         slot.frame.store(snapshot.frame, Ordering::Relaxed);
@@ -98,8 +124,8 @@ impl MeterSnapshotRing {
             .store(snapshot.peak.to_bits(), Ordering::Relaxed);
         slot.rms_bits
             .store(snapshot.rms.to_bits(), Ordering::Relaxed);
-        self.write_pos.store(next, Ordering::Release);
-        self.writer_busy.store(false, Ordering::Release);
+        self.write_pos.0.store(next, Ordering::Release);
+        self.producer.0.busy.store(false, Ordering::Release);
         true
     }
 
@@ -107,17 +133,23 @@ impl MeterSnapshotRing {
     /// Returns `None` if empty or if another consumer is concurrently popping.
     pub fn pop(&self) -> Option<MeterSnapshot> {
         if self
-            .reader_busy
+            .consumer
+            .0
+            .busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
             return None;
         }
-        let w = self.write_pos.load(Ordering::Acquire);
-        let r = self.read_pos.load(Ordering::Relaxed);
+        let r = self.read_pos.0.load(Ordering::Relaxed);
+        let mut w = self.consumer.0.write_cache.load(Ordering::Relaxed);
         if r == w {
-            self.reader_busy.store(false, Ordering::Release);
-            return None;
+            w = self.write_pos.0.load(Ordering::Acquire);
+            self.consumer.0.write_cache.store(w, Ordering::Relaxed);
+            if r == w {
+                self.consumer.0.busy.store(false, Ordering::Release);
+                return None;
+            }
         }
         let slot = &self.slots[r];
         let snap = MeterSnapshot {
@@ -125,15 +157,15 @@ impl MeterSnapshotRing {
             peak: f32::from_bits(slot.peak_bits.load(Ordering::Relaxed)),
             rms: f32::from_bits(slot.rms_bits.load(Ordering::Relaxed)),
         };
-        let next = (r + 1) % self.capacity;
-        self.read_pos.store(next, Ordering::Release);
-        self.reader_busy.store(false, Ordering::Release);
+        let next = if r + 1 == self.capacity { 0 } else { r + 1 };
+        self.read_pos.0.store(next, Ordering::Release);
+        self.consumer.0.busy.store(false, Ordering::Release);
         Some(snap)
     }
 
     /// Total number of snapshots dropped due to ring overflow.
     pub fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+        self.producer.0.dropped.load(Ordering::Relaxed)
     }
 }
 
@@ -225,23 +257,23 @@ mod tests {
     #[test]
     fn meter_snapshot_ring_guards_concurrent_writer_and_reader() {
         let ring = MeterSnapshotRing::new(4);
-        ring.writer_busy.store(true, Ordering::Release);
+        ring.producer.0.busy.store(true, Ordering::Release);
         assert!(!ring.push(MeterSnapshot {
             frame: 1,
             peak: 0.5,
             rms: 0.25,
         }));
         assert_eq!(ring.dropped(), 1);
-        ring.writer_busy.store(false, Ordering::Release);
+        ring.producer.0.busy.store(false, Ordering::Release);
 
         assert!(ring.push(MeterSnapshot {
             frame: 2,
             peak: 0.8,
             rms: 0.4,
         }));
-        ring.reader_busy.store(true, Ordering::Release);
+        ring.consumer.0.busy.store(true, Ordering::Release);
         assert!(ring.pop().is_none());
-        ring.reader_busy.store(false, Ordering::Release);
+        ring.consumer.0.busy.store(false, Ordering::Release);
         assert_eq!(ring.pop().unwrap().frame, 2);
     }
 }

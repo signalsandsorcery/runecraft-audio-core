@@ -455,11 +455,23 @@ impl<H, P> Taken<H, P> {
 // SPSC ring
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Cache-line padding to keep producer-written `tail` and consumer-written `head` off the same line.
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+impl<T> core::ops::Deref for CachePadded<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 struct RingShared<T> {
     buf: Box<[UnsafeCell<MaybeUninit<T>>]>,
     mask: usize,
-    head: AtomicUsize,
-    tail: AtomicUsize,
+    head: CachePadded<AtomicUsize>,
+    tail: CachePadded<AtomicUsize>,
 }
 
 // SAFETY: the slots are handed over by the head/tail protocol of the contract; T: Send.
@@ -509,8 +521,8 @@ pub fn ring<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
     let shared = Arc::new(RingShared {
         buf,
         mask: cap - 1,
-        head: AtomicUsize::new(0),
-        tail: AtomicUsize::new(0),
+        head: CachePadded(AtomicUsize::new(0)),
+        tail: CachePadded(AtomicUsize::new(0)),
     });
     (
         Producer {
