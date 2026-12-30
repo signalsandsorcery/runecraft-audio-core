@@ -247,6 +247,18 @@ What Runecraft deliberately doesn't do:
   can pick it instead; Runecraft's parts exist because the other components need them to fit together and to share one
   set of rules.
 
+## Measured handoff speed
+
+Cross-core two-thread SPSC throughput (**1,000,000 messages**, Apple M4, macOS, `rustc 1.100.1`, `opt-level = 3`, `lto = "thin"`):
+
+| Ring | Median | p99 | Comparison |
+|---|---:|---:|---|
+| `handoff::ring` (2T cross-core) | **11.45 ns/msg** | **12.91 ns** | **1.20× faster** median, **1.87× tighter** p99 vs C++17 `std::atomic` (`13.75 ns`, p99 `24.08 ns`) |
+| `handoff::ring` (1T push+pop) | **1.02 ns/pair** | `1.10 ns` | **1.90× faster** vs C++17 `std::atomic` (`1.94 ns/pair`) |
+| `MeterSnapshotRing` (2T cross-core) | **15.39 ns/msg** | **16.93 ns** | **7.86× faster** median, **10.9× tighter** p99 vs unpadded false-sharing layout (`120.99 ns`, p99 `184.14 ns`) |
+
+All ring atomics are padded to 64-byte cache lines (`#[repr(align(64))]`) and model-checked with loom.
+
 ## The Signals & Sorcery components
 
 Signals & Sorcery is a platform for creating and playing interactive music
