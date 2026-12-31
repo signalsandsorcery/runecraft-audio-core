@@ -1,20 +1,19 @@
 //! The log end to end through the one installed drainer (one per process, so one test): the session's file, the
 //! schema, levels and their expiry, the realtime ring, flush on error, the bounded flush, disk-low stop and resume,
 //! drops of a full queue, and `session.end` at shutdown.
-// unix links and descriptors throughout; the Windows log is tested in tests/windows_log.rs.
-#![cfg(unix)]
 use runecraft_log::{Config, Level, RtLog, Value, log};
 #[path = "common/example_vocab.rs"]
 mod example_vocab;
+#[path = "common/scratch.rs"]
+mod scratch;
 use example_vocab::*;
-use std::os::fd::BorrowedFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 static FREE: AtomicU64 = AtomicU64::new(100 << 30);
 
-fn free(_: BorrowedFd<'_>) -> Option<u64> {
+fn free(_: scratch::Folder<'_>) -> Option<u64> {
     Some(FREE.load(Ordering::Relaxed))
 }
 
@@ -48,12 +47,9 @@ fn msgs(v: &[serde_json::Value]) -> Vec<String> {
 
 #[test]
 fn one_session_through_the_drainer() {
-    let home = std::env::temp_dir().join(format!("runecraft-log-drainer-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let home: PathBuf = std::fs::canonicalize(home).unwrap();
+    let home = scratch::home("runecraft-log-drainer");
     let mut cfg = Config::new("core", &EXAMPLE);
-    cfg.dir = Some(runecraft_log::lab_dir(&EXAMPLE, &home, "core").unwrap());
+    cfg.dir = Some(scratch::log_dir(&EXAMPLE, &home));
     cfg.levels =
         runecraft_log::parse_levels(&EXAMPLE, "info,sound=debug", runecraft_log::DEFAULT_LEVELS)
             .unwrap();

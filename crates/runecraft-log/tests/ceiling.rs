@@ -1,22 +1,19 @@
 //! At the file's hard ceiling (a rotation that cannot open its file), the drops are coalesced:
 //! one `log.dropped` per source at once, the rest summed to the end; the loss records themselves are not counted
 //! again, so the log never loops on its own loss (and stderr gets no 20/s stream).
-// A folder derived from a home (lab_dir): explicit folders only on Windows until its guard is ruled.
-#![cfg(unix)]
 use runecraft_log::{Config, Level, log};
 #[path = "common/example_vocab.rs"]
 mod example_vocab;
+#[path = "common/scratch.rs"]
+mod scratch;
 use example_vocab::*;
 use std::time::{Duration, Instant};
 
 #[test]
 fn drops_at_the_ceiling_are_coalesced_and_do_not_feed_themselves() {
-    let home = std::env::temp_dir().join(format!("runecraft-log-ceiling-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let home = std::fs::canonicalize(home).unwrap();
+    let home = scratch::home("runecraft-log-ceiling");
     let mut cfg = Config::new("core", &EXAMPLE);
-    cfg.dir = Some(runecraft_log::lab_dir(&EXAMPLE, &home, "core").unwrap());
+    cfg.dir = Some(scratch::log_dir(&EXAMPLE, &home));
     cfg.levels =
         runecraft_log::parse_levels(&EXAMPLE, "info", runecraft_log::DEFAULT_LEVELS).unwrap();
     cfg.rotate_bytes = 4096;

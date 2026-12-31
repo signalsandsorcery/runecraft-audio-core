@@ -2,10 +2,10 @@
 //! a flush asked on a thread with that name returns at once without flushing (the drainer can never
 //! wait for itself), and one asked on any other thread flushes. The flush interval is a minute, so nothing else
 //! flushes in between. The mutant `--cfg mutant_drainer_thread_literal` (a literal name) must fail it.
-// A folder derived from a home (lab_dir): explicit folders only on Windows until its guard is ruled.
-#![cfg(unix)]
 #[path = "common/example_vocab.rs"]
 mod example_vocab;
+#[path = "common/scratch.rs"]
+mod scratch;
 
 use example_vocab::*;
 use runecraft_log::{Config, Level, log};
@@ -13,13 +13,9 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn the_drainer_is_known_by_the_vocabularys_thread_name() {
-    let home =
-        std::env::temp_dir().join(format!("runecraft-log-vocab-thread-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let home = std::fs::canonicalize(home).unwrap();
+    let home = scratch::home("runecraft-log-vocab-thread");
     let mut cfg = Config::new("core", &EXAMPLE);
-    cfg.dir = Some(runecraft_log::lab_dir(&EXAMPLE, &home, "core").unwrap());
+    cfg.dir = Some(scratch::log_dir(&EXAMPLE, &home));
     cfg.levels =
         runecraft_log::parse_levels(&EXAMPLE, "info", runecraft_log::DEFAULT_LEVELS).unwrap();
     cfg.flush_every = Duration::from_secs(60);

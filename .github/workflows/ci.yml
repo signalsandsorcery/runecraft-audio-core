@@ -57,4 +57,4 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo check --workspace --all-targets --locked
-      - run: cargo test -p runecraft-ipc -p runecraft-log -p runecraft-rt --locked --no-fail-fast -- --test-threads 2
+      - run: cargo test --workspace --locked --no-fail-fast -- --test-threads 2

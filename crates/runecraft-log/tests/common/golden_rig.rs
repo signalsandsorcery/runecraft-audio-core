@@ -6,10 +6,10 @@
 
 use runecraft_log::{Config, Level, RtLog, Value, Vocab, log};
 use std::fmt::Write as _;
-use std::os::fd::BorrowedFd;
-use std::path::PathBuf;
 
-fn free(_: BorrowedFd<'_>) -> Option<u64> {
+use super::scratch;
+
+fn free(_: scratch::Folder<'_>) -> Option<u64> {
     Some(100 << 30)
 }
 
@@ -25,18 +25,29 @@ fn norm_line(l: &str) -> String {
         .replacen(&format!("\"pid\":{pid}"), "\"pid\":0", 1)
 }
 
+/// A path as the golden text writes it, with `/` on every OS.
+fn slashes(p: std::borrow::Cow<'_, str>) -> String {
+    if cfg!(windows) {
+        p.replace('\\', "/")
+    } else {
+        p.into_owned()
+    }
+}
+
 /// The golden text of `v`, from a drainer installed in this process (`tag` names the scratch home).
 pub fn golden_text(v: &'static Vocab, tag: &str) -> String {
     let w = |i: usize| v.areas[i];
-    let home = std::env::temp_dir().join(format!("{tag}-golden-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let home: PathBuf = std::fs::canonicalize(home).unwrap();
+    let home = scratch::home(&format!("{tag}-golden"));
     let mut out = String::new();
 
     // The folder, and the session's file name (its UTC stamp normalised).
-    let (fd, dir) = runecraft_log::lab_dir(v, &home, "core").unwrap();
-    writeln!(out, "dir {}", dir.strip_prefix(&home).unwrap().display()).unwrap();
+    let (fd, dir) = scratch::log_dir(v, &home);
+    writeln!(
+        out,
+        "dir {}",
+        slashes(dir.strip_prefix(&home).unwrap().to_string_lossy())
+    )
+    .unwrap();
     let mut cfg = Config::new("core", v);
     cfg.dir = Some((fd, dir.clone()));
     cfg.levels = runecraft_log::parse_levels(v, "trace", runecraft_log::DEFAULT_LEVELS).unwrap();
@@ -67,8 +78,11 @@ pub fn golden_text(v: &'static Vocab, tag: &str) -> String {
         writeln!(
             out,
             "child arg {}",
-            a.to_string_lossy()
-                .replace(&*home.to_string_lossy(), "<HOME>")
+            slashes(
+                a.to_string_lossy()
+                    .replace(&*home.to_string_lossy(), "<HOME>")
+                    .into()
+            )
         )
         .unwrap();
     }

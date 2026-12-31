@@ -215,10 +215,9 @@ the same section. A supervisor of a helper process uses `runecraft-ipc`: an unli
 | Doorbell (cross-process wake) | yes: a kernel wait on a shared word | yes: a shared futex on the low 32 bits of each word, tested in CI | event objects, one per ring group: code paths exist and pass on a Windows machine; tested in CI |
 | Logging | yes | yes, tested in CI | pointer files for the current and previous log: code paths exist and pass on a Windows machine; tested in CI |
 
-The tests of the whole workspace pass on macOS (Apple silicon) and on Linux (x86_64), where CI runs them on every
-push. On Windows (x86_64), the tests of runecraft-ipc, runecraft-log and runecraft-rt pass; the Windows CI job runs
-those three crates' tests and compile-checks the rest of the workspace. The tests of runecraft-contracts are not yet
-run on Windows; running them there is planned for 0.5.
+The tests of the whole workspace pass on macOS (Apple silicon), on Linux (x86_64) and on Windows (x86_64), and CI runs
+them on every push. The tests of a file link or a unix signal run on unix only; Windows has tests of its own for those
+parts.
 
 macOS is where the code is exercised day to day. On Linux, an OS sandbox for the child process is not built yet. The
 contracts are pure Rust, so they are a natural first candidate for a WebAssembly build; the realtime and process parts
