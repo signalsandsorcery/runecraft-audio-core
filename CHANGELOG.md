@@ -6,6 +6,15 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
 
 ### Fixed
 
+- `runecraft-core` and `runecraft-rt`: **a mailbox could free a header that was still being read,** without any `unsafe` in the
+  caller. It happened when the `Publisher` was dropped while the `Taker` held a `Peek`, and when `clear_drop_list` was called
+  with the `ControlGuard` of something else. Such headers now stay until the `Taker` is done with them. Version 0.4.1 has this
+  fault. No public API change.
+- `runecraft-core`: two threads that push to one `MeterSnapshotRing` at once, or pop from it, no longer race. The second push
+  gives `false` and counts as dropped, the second pop gives `None`.
+- `runecraft-core`: after a panic in a realtime scope inside another one, the thread no longer counts as realtime while it
+  unwinds. Freeing the panic's own message could abort the process.
+- `runecraft-rt` on Linux: the clock reads `CLOCK_MONOTONIC` itself. It counted from its first use in the process before.
 - `runecraft-rt` on Windows: locking memory, and releasing it, no longer takes the process's other pages away. The call
   that makes room for a lock carried a low upper limit, and Windows took every unlocked page over it from the process at
   once: the code and the data of a callback running meanwhile came back one page fault at a time (measured: a 1 ms
