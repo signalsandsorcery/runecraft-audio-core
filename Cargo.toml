@@ -9,7 +9,7 @@ rust-version = "1.99.1"
 license = "MIT"
 repository = "https://github.com/signalsandsorcery/runecraft-audio-core"
 homepage = "https://signalsandsorcery.com/components/runecraft-audio-core/"
-keywords = ["audio", "realtime", "lock-free", "ipc", "shared-memory"]
+keywords = ["signals-and-sorcery", "audio", "realtime", "lock-free", "ipc"]
 categories = ["multimedia::audio", "concurrency"]
 publish = true
 
