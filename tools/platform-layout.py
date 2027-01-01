@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prototype D-795 source ratchet. This scans Rust tokens without expanding macros."""
+"""Finds platform-specific code outside the files that own it, and what is new since a given commit. It scans Rust tokens without expanding macros."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import ExitStack
