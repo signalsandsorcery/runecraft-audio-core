@@ -1,7 +1,7 @@
 [package]
 name = "runecraft-rt"
 description = "The realtime floor: the no-allocation guard, the wired arena, the control <-> callback handovers, the one-word realtime lock, the host clock, the FPCR scope, the memory and thread calls a realtime thread needs, and a stderr line writer that never panics; unsafe code, libc only (and windows-sys on Windows)"
-version.workspace = true
+version = "0.4.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

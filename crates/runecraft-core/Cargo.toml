@@ -1,7 +1,7 @@
 [package]
 name = "runecraft-core"
 description = "The portable realtime floor: lock-free handovers to the audio callback, a one-word lock, the realtime-thread marker and the denormal scope; no dependency, no operating-system call"
-version.workspace = true
+version = "0.4.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

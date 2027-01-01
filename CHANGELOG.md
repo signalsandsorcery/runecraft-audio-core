@@ -6,8 +6,21 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
 
 ### Added
 
-- **`no_std`.** `runecraft-contracts` and `runecraft-core` do without `std` when their default feature `std` is off, on 32-bit
-  microcontrollers without 64-bit atomics too.
+- **`no_std`.** `runecraft-contracts` does without `std` when its default feature `std` is off, on 32-bit microcontrollers without
+  64-bit atomics too.
+
+### Fixed
+
+- `runecraft-ipc`: shared memory is sized in whole pages of the system also where a page is 64 KiB, as on some 64-bit Arm Linux.
+
+## runecraft-core and runecraft-rt 0.4.2
+
+The other three crates stay as they are. Everybody who uses 0.4.1 of these two should update: `cargo update` is enough.
+
+### Added
+
+- **`no_std`.** `runecraft-core` does without `std` when its default feature `std` is off, on 32-bit microcontrollers without
+  64-bit atomics too.
 - `FzScope` flushes denormals on Intel Macs, on 32-bit Arm with a floating-point unit and on 32-bit x86 with SSE. It did nothing there
   before.
 - `runecraft-rt`: `capture_rings` takes up to 256 channels (`MAX_CAPTURE_CHANNELS`).
