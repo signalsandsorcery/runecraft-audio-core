@@ -4,6 +4,14 @@ Runecraft is pre-1.0: a minor release may change the public API. Each such chang
 
 ## Unreleased
 
+### Added
+
+- **`no_std`.** `runecraft-contracts` and `runecraft-core` do without `std` when their default feature `std` is off, on 32-bit
+  microcontrollers without 64-bit atomics too.
+- `FzScope` flushes denormals on Intel Macs, on 32-bit Arm with a floating-point unit and on 32-bit x86 with SSE. It did nothing there
+  before.
+- `runecraft-rt`: `capture_rings` takes up to 256 channels (`MAX_CAPTURE_CHANNELS`).
+
 ### Fixed
 
 - `runecraft-core` and `runecraft-rt`: **a mailbox could free a header that was still being read,** without any `unsafe` in the
