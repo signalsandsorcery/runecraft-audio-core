@@ -1,0 +1,22 @@
+# How many switches by operating system each source file has. See platform_switches.rs. A number only goes down.
+10 runecraft-core/src/fpu.rs
+15 runecraft-ipc/src/bridge.rs
+3 runecraft-ipc/src/bridge/posix.rs
+14 runecraft-ipc/src/channel.rs
+8 runecraft-ipc/src/dirfd.rs
+2 runecraft-ipc/src/instance.rs
+6 runecraft-ipc/src/lib.rs
+37 runecraft-ipc/src/process.rs
+6 runecraft-ipc/src/uds.rs
+2 runecraft-log/src/drainer.rs
+4 runecraft-log/src/lib.rs
+3 runecraft-log/src/writer.rs
+4 runecraft-rt/src/alloc_guard.rs
+2 runecraft-rt/src/arena/tests.rs
+3 runecraft-rt/src/clock.rs
+2 runecraft-rt/src/clock/qpc.rs
+1 runecraft-rt/src/lib.rs
+6 runecraft-rt/src/os.rs
+2 runecraft-rt/src/os/macos.rs
+1 runecraft-rt/src/os/role.rs
+4 runecraft-rt/src/os/role/linux.rs
