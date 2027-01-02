@@ -212,6 +212,39 @@ fn retracted_header_outlives_the_cycle_that_pinned_it() {
     });
 }
 
+#[test]
+fn headers_outlive_a_taker_that_is_dropped_while_the_publisher_is() {
+    // Both ends go at once, one header retracted and one still in the slot. Whoever is last frees them, never under a read.
+    model(
+        "headers_outlive_a_taker_that_is_dropped_while_the_publisher_is",
+        || {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let payload = |g| Payload {
+                g,
+                drops: drops.clone(),
+            };
+            let (mut publ, mut taker) = handoff::mailbox::<Due, Payload>(4);
+            publ.publish(Due::new(7), payload(7));
+            let end = both_ways::spawn(move || {
+                if let Some(peek) = taker.peek() {
+                    assert_ne!(peek.header().read(), u64::MAX, "read a freed header");
+                }
+                // No `end_cycle`: only the taker's own drop says that it has finished reading.
+                drop(taker);
+            });
+            drop(publ.settle().unwrap());
+            publ.publish(Due::new(8), payload(8));
+            drop(publ);
+            end.join().unwrap();
+            assert_eq!(
+                drops.load(Ordering::Relaxed),
+                2,
+                "every payload dropped exactly once"
+            );
+        },
+    );
+}
+
 /// The plain-load mailbox (`Taker::peek_plain_load_mutant`, the
 /// pin replaced by `load(Acquire)`, compiled only under `cfg(loom)`) in the model above. That is the store-buffering
 /// shape (control: swap the slot, read the epoch; callback: bump the epoch, read the slot): control may read an `e0`

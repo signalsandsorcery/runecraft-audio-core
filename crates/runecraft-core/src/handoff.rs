@@ -234,11 +234,11 @@ impl<H: Send + Sync + Clone, P: Send> Publisher<H, P> {
     /// **Soundness (SAS-057):** an arbitrary `ControlGuard<T>` cannot prove that *this* mailbox's `Taker` has no
     /// active `Peek` reference, because `T` is unconstrained. So when `Taker` may still be alive, this delegates to
     /// [`reclaim`](Self::reclaim) and only frees headers whose epoch has passed. When `Taker` has already been
-    /// dropped (`Arc::strong_count == 1`), every retracted header is freed immediately.
+    /// dropped, every retracted header is freed immediately.
     pub fn clear_drop_list<T>(&mut self, _proof: &ControlGuard<T>) {
-        if Arc::strong_count(&self.shared) == 1 {
+        if taker_is_gone(&mut self.shared) {
             for (_, p) in self.drop_list.drain(..) {
-                // SAFETY: p came from Box::into_raw in publish and Taker is gone (strong_count == 1).
+                // SAFETY: p came from Box::into_raw in publish, and Taker is gone with its last read behind us.
                 drop(unsafe { Box::from_raw(p.as_ptr()) });
             }
         } else {
@@ -247,13 +247,22 @@ impl<H: Send + Sync + Clone, P: Send> Publisher<H, P> {
     }
 }
 
+/// Whether the [`Taker`] has been dropped, and if so, everything it ever read of a header happens before this returns.
+///
+/// `Arc::strong_count` would give the same answer but reads the count `Relaxed`: a header freed on its word races the
+/// taker's last read of it. `Arc::get_mut` acquires what the taker's drop released. loom reads `strong_count` with more
+/// order than std does, so no model can show the difference.
+fn taker_is_gone<H, P>(shared: &mut Arc<MailboxShared<H, P>>) -> bool {
+    Arc::get_mut(shared).is_some()
+}
+
 impl<H, P> Drop for Publisher<H, P> {
     fn drop(&mut self) {
         // Soundness (SAS-057): if Taker is still alive, we MUST NOT free `slot` or un-reclaimed `drop_list` entries
         // here, because Taker may hold a live `Peek` reference to them. Defer those frees to `MailboxShared::drop`,
         // which runs only after both Publisher and Taker are gone.
         let p = self.shared.slot.swap(ptr::null_mut(), Ordering::AcqRel);
-        if Arc::strong_count(&self.shared) == 1 {
+        if taker_is_gone(&mut self.shared) {
             if !p.is_null() {
                 // SAFETY: Taker is gone and the swap returned p uniquely.
                 drop(unsafe { Box::from_raw(p) });
@@ -982,6 +991,23 @@ mod sas057_tests {
         taker.end_cycle();
         drop(taker);
         assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+    }
+
+    /// For Miri (`cargo +nightly miri test -p runecraft-core last_read`): it reports the free as a data race when the
+    /// publisher learns only through a `Relaxed` read that the taker is gone. Nothing else here orders the two threads.
+    #[test]
+    #[cfg(feature = "std")]
+    fn the_takers_last_read_is_over_before_its_header_is_freed() {
+        let (mut publ, mut taker) = mailbox::<u64, u64>(4);
+        publ.publish(7, 1);
+        let reader = std::thread::spawn(move || {
+            assert_eq!(taker.peek().map(|peek| *peek.header()), Some(7));
+        });
+        while Arc::strong_count(&publ.shared) != 1 {
+            std::thread::yield_now();
+        }
+        drop(publ);
+        reader.join().unwrap();
     }
 
     #[test]
