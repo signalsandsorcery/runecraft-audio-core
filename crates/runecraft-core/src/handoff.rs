@@ -18,6 +18,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::panic::UnwindSafe;
 use core::ptr::{self, NonNull};
 
 #[cfg(loom)]
@@ -66,6 +67,15 @@ pub struct Parcel<H, P> {
     /// `Taker` is still alive).
     orphan_next: AtomicPtr<Parcel<H, P>>,
 }
+
+// As without the link, which alone would take this away: only control follows it, and nobody who holds a parcel can see it.
+impl<H: UnwindSafe, P: UnwindSafe> UnwindSafe for Parcel<H, P> {}
+
+const _: () = {
+    const fn is_unwind_safe<T: UnwindSafe>() {}
+    is_unwind_safe::<Parcel<u8, u8>>();
+    is_unwind_safe::<Taken<u8, u8>>();
+};
 
 struct MailboxShared<H, P> {
     slot: AtomicPtr<Parcel<H, P>>,
