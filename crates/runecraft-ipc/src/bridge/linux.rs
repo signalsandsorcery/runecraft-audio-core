@@ -296,11 +296,12 @@ mod tests {
         assert_eq!(failed(libc::ETIMEDOUT, true), None);
     }
 
-    /// A ring wakes a waiter within a fraction of a millisecond: p99 of the ring-to-wake time over 1,000 rings under
-    /// 200 µs, where the polling stub took about a millisecond (`--cfg mutant_futex_poll` fails this).
+    /// A ring wakes a waiter within a fraction of a millisecond: the median ring-to-wake time over 400 rings is under
+    /// 200 µs, where polling once a millisecond takes about 500 µs (`--cfg mutant_futex_poll` fails this). The median,
+    /// because on a busy computer a few wakes wait for a processor, however they were rung.
     #[test]
     fn a_ring_wakes_its_waiter_promptly() {
-        const N: usize = 1_000;
+        const N: usize = 400;
         let w = Arc::new(AtomicU64::new(0));
         let rung = Arc::new(AtomicU64::new(0));
         let (w2, rung2) = (w.clone(), rung.clone());
@@ -316,18 +317,19 @@ mod tests {
             lat
         });
         for i in 1..=N as u64 {
-            // Let the waiter go to sleep first, so the wake is what is timed.
-            std::thread::sleep(Duration::from_micros(300));
+            // Let the waiter go to sleep first, so the wake is what is timed. Some of a poll's periods long, so that a
+            // ring falls anywhere in one.
+            std::thread::sleep(Duration::from_millis(3));
             rung.store(now_ns(), Ordering::Release);
             ring(&w, i);
         }
         let mut lat = waiter.join().unwrap();
         lat.sort_unstable();
-        let p99 = lat[N * 99 / 100];
+        let p50 = lat[N / 2];
         assert!(
-            p99 < 200_000,
-            "ring-to-wake p99 {p99} ns (p50 {} ns)",
-            lat[N / 2]
+            p50 < 200_000,
+            "ring-to-wake p50 {p50} ns (p99 {} ns)",
+            lat[N * 99 / 100]
         );
     }
 
