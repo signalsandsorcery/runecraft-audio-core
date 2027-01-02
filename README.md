@@ -261,9 +261,10 @@ All ring atomics are padded to 64-byte cache lines (`#[repr(align(64))]`) and mo
 ## The Signals & Sorcery components
 
 Signals & Sorcery is a platform for creating and playing interactive music
-([signalsandsorcery.com](https://signalsandsorcery.com)). An artist writes a song in the desktop app and exports one
-`.sasplay` file, and a listener chooses a path through it in the Minstrel player. The desktop app ships on the web at [Web Lab](https://signalsandsorceryapi.com/lab/) and on desktop as Lab
-(Lab is its planned name) and exports linear audio. Interactive export and the player are in development.
+([signalsandsorcery.com](https://signalsandsorcery.com)). An artist writes a song in Lab, the desktop app, or in
+[Web Lab](https://signalsandsorceryapi.com/lab/), its edition for the browser. Web Lab exports it as one `.sasplay` file or
+publishes it, and a listener chooses a path through it in the Minstrel player. Lab's current installers export linear audio;
+their interactive export is in the source and comes with a later release.
 
 The apps are built from the open-source components below. Each one is useful on its own, and together they make a
 complete engine for audio applications and DAWs. Components meet at small published interfaces (traits, plain data
